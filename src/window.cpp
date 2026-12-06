@@ -867,6 +867,20 @@ void Window::doMinimize()
 {
 }
 
+bool Window::isScratchpadWindow() const
+{
+    return m_inScratchpad;
+}
+
+void Window::setScratchpadWindow(bool set)
+{
+    if (m_inScratchpad == set) {
+        return;
+    }
+    m_inScratchpad = set;
+    Q_EMIT scratchpadWindowChanged();
+}
+
 QPalette Window::palette()
 {
     ensurePalette();

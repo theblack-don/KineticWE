@@ -91,6 +91,12 @@ public:
     void swapLeft();
     void swapRight();
     void toggleFloating();
+    /**
+     * Re-adds @p window to the layout for its output/current desktop after it
+     * left a scratchpad. No-op if the window should not tile, is minimized, or
+     * is already part of a layout.
+     */
+    void rejoinLayout(Window *window);
     void promoteToMaster();
     void moveWindowToOutput(TilingDirection direction);
     void moveWindowNext();
@@ -224,6 +230,7 @@ private Q_SLOTS:
     void onInteractiveMoveResizeFinished();
     void onWindowDesktopsChanged(Window *window);
     void onWindowMinimizedChanged(Window *window);
+    void onWindowScratchpadChanged(Window *window);
     void onWindowMaximizedChanged(Window *window);
     void onWindowFullScreenChanged(Window *window);
     // Re-evaluate ignore/float rules when a window's WM_CLASS arrives
@@ -237,6 +244,9 @@ private Q_SLOTS:
 
 private:
     bool shouldTile(const Window *window) const;
+    // Adds @p window to the layout for its output (or the active output) and
+    // its first desktop (or that output's current desktop).
+    void addWindowToCurrentLayout(Window *window);
     /**
      * Sanitize the xwaylandvideobridge capture surface — the one window that
      * is documented to be fully transparent (see TilingRules::isVideoBridgeSurface)

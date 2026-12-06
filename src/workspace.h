@@ -90,6 +90,7 @@ class OutputConfiguration;
 class RootTile;
 class TileManager;
 class TilingController;
+class ScratchpadController;
 class OutputConfigurationStore;
 class LidSwitchTracker;
 class DpmsInputEventFilter;
@@ -431,6 +432,7 @@ public:
 #endif
     OutputConfigurationStore *outputConfigureStore() const;
     TilingController *tilingController() const;
+    ScratchpadController *scratchpadController() const;
 
     /**
      * Apply the requested output configuration. Note that you must use this function
@@ -746,6 +748,10 @@ private:
     std::unique_ptr<PlaceholderInputEventFilter> m_placeholderFilter;
     std::map<LogicalOutput *, std::unique_ptr<TileManager>> m_tileManagers;
     std::unique_ptr<TilingController> m_tilingController;
+    // Declared after m_tilingController so it is destroyed first: the
+    // scratchpad controller calls into the tiling controller, never the
+    // other way round.
+    std::unique_ptr<ScratchpadController> m_scratchpadController;
     std::unique_ptr<OutputConfigurationStore> m_outputConfigStore;
     std::unique_ptr<LidSwitchTracker> m_lidSwitchTracker;
     std::unique_ptr<OrientationSensor> m_orientationSensor;
@@ -841,6 +847,11 @@ inline bool Workspace::showingDesktop() const
 inline TilingController *Workspace::tilingController() const
 {
     return m_tilingController.get();
+}
+
+inline ScratchpadController *Workspace::scratchpadController() const
+{
+    return m_scratchpadController.get();
 }
 
 inline bool Workspace::globalShortcutsDisabled() const

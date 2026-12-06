@@ -1320,6 +1320,17 @@ void TilingController::onWindowAdded(Window *window)
     connect(window, &Window::minimizedChanged, this,
             [this, window]() { onWindowMinimizedChanged(window); });
 
+    // A window entering a scratchpad must vacate its tile so the layout
+    // reflows. Leaving the scratchpad is handled by an explicit
+    // rejoinLayout() call from the scratchpad controller.
+    //
+    // NOTE: same Qt::UniqueConnection caveat as the desktopsChanged
+    // connection above.
+    connect(window, &Window::scratchpadWindowChanged, this,
+            [this, window]() {
+        onWindowScratchpadChanged(window);
+    });
+
     // When a window is maximized it should vacate its tile so the layout
     // reflows and fills the gap (otherwise a "ghost window" is left
     // behind); when it is unmaximized it should re-join the tiling
@@ -1473,13 +1484,42 @@ void TilingController::onWindowMinimizedChanged(Window *window)
     // leaf is created, the window snaps to its tile geometry, and the
     // engine reflows.
     if (shouldTile(window) && !layoutEngineForWindow(window)) {
-        LogicalOutput *output = window->output() ? window->output() : m_workspace->activeOutput();
-        VirtualDesktop *desktop = window->desktops().isEmpty()
-            ? VirtualDesktopManager::self()->currentDesktop(output)
-            : window->desktops().constFirst();
-        addWindowToLayout(window, output, desktop);
+        addWindowToCurrentLayout(window);
     }
     updateBorders();
+}
+
+void TilingController::onWindowScratchpadChanged(Window *window)
+{
+    if (!m_enabled || !window || !window->isScratchpadWindow()) {
+        return;
+    }
+
+    // Entered a scratchpad: detach from every layout so it reflows.
+    // tilingState() is deliberately left untouched so the window re-joins
+    // through rejoinLayout() when it leaves the scratchpad.
+    removeWindowFromLayouts(window);
+    updateBorders();
+}
+
+void TilingController::rejoinLayout(Window *window)
+{
+    if (!m_enabled || !m_workspace || !window || window->isMinimized()) {
+        return;
+    }
+    if (shouldTile(window) && !layoutEngineForWindow(window)) {
+        addWindowToCurrentLayout(window);
+    }
+    updateBorders();
+}
+
+void TilingController::addWindowToCurrentLayout(Window *window)
+{
+    LogicalOutput *output = window->output() ? window->output() : m_workspace->activeOutput();
+    VirtualDesktop *desktop = window->desktops().isEmpty()
+        ? VirtualDesktopManager::self()->currentDesktop(output)
+        : window->desktops().constFirst();
+    addWindowToLayout(window, output, desktop);
 }
 
 void TilingController::onWindowMaximizedChanged(Window *window)
@@ -1533,6 +1573,12 @@ void TilingController::onWindowFullScreenChanged(Window *window)
 void TilingController::addWindowToLayout(Window *window, LogicalOutput *output, VirtualDesktop *desktop)
 {
     if (!output || !desktop) {
+        return;
+    }
+
+    // Scratchpad windows never join a layout. Checked before the float-only
+    // branch so their tilingState() is left untouched.
+    if (window->isScratchpadWindow()) {
         return;
     }
 
@@ -1748,7 +1794,8 @@ void TilingController::migrateWindow(Window *window, LogicalOutput *newOutput, V
 
 bool TilingController::shouldTile(const Window *window) const
 {
-    return window && window->tilingState().mode == TilingState::Mode::Tiled;
+    return window && window->tilingState().mode == TilingState::Mode::Tiled
+        && !window->isScratchpadWindow();
 }
 
 LayoutEngine *TilingController::activeLayoutEngine() const
@@ -1924,7 +1971,8 @@ void TilingController::toggleFloating()
     if (!window) {
         window = m_workspace ? m_workspace->activeWindow() : nullptr;
     }
-    if (!window) {
+    // Scratchpad windows are not tiled; leave their tilingState() untouched.
+    if (!window || window->isScratchpadWindow()) {
         return;
     }
 

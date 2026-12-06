@@ -25,6 +25,7 @@
 #include "layershellv1window.h"
 #include "pointer_input.h"
 #include "rules.h"
+#include "scratchpad/scratchpadcontroller.h"
 #include "useractions.h"
 #include "virtualdesktops.h"
 #include "wayland/layershell_v1.h"
@@ -299,6 +300,11 @@ void Workspace::activateWindow(Window *window, bool force)
         return;
     }
     if (!window->isClient() || window->isDeleted() || !window->wantsInput()) {
+        return;
+    }
+    // Activating a member of a hidden scratchpad summons the pad instead;
+    // the controller re-enters here with its re-entrancy guard set.
+    if (m_scratchpadController && m_scratchpadController->handleActivation(window, force)) {
         return;
     }
     if (window->isHiddenByShowDesktop()) {

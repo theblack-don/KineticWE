@@ -52,6 +52,7 @@
 #include "placementtracker.h"
 #include "pointer_input.h"
 #include "scene/workspacescene.h"
+#include "scratchpad/scratchpadcontroller.h"
 #include "tabletmodemanager.h"
 #include "tiles/tilemanager.h"
 #include "tiling/tilingcontroller.h"
@@ -322,6 +323,7 @@ void Workspace::init()
 
     m_tilingController = std::make_unique<TilingController>(this);
     connect(this, &Workspace::outputAdded, m_tilingController.get(), &TilingController::onOutputAdded);
+    m_scratchpadController = std::make_unique<ScratchpadController>(this);
 
     reconfigureTimer.setSingleShot(true);
     m_rearrangeTimer.setSingleShot(true);
@@ -893,6 +895,9 @@ void Workspace::addX11Window(X11Window *window)
     if (m_tilingController) {
         m_tilingController->onWindowAdded(window);
     }
+    if (m_scratchpadController) {
+        m_scratchpadController->onWindowAdded(window);
+    }
 
     addToStack(window);
     window->updateLayer();
@@ -960,6 +965,9 @@ void Workspace::addWaylandWindow(Window *window)
 
     if (m_tilingController) {
         m_tilingController->onWindowAdded(window);
+    }
+    if (m_scratchpadController) {
+        m_scratchpadController->onWindowAdded(window);
     }
 
     if (window->isPlaceable() && !window->isPlaced() && window->tilingState().mode != TilingState::Mode::Tiled) {
@@ -1095,6 +1103,9 @@ void Workspace::slotReconfigure()
 
     if (m_tilingController) {
         m_tilingController->reconfigure();
+    }
+    if (m_scratchpadController) {
+        m_scratchpadController->reconfigure();
     }
 }
 

@@ -233,6 +233,8 @@ target_sources(kwin PRIVATE
     tiling/tilingcontroller.cpp
     tiling/tilingdbusinterface.cpp
     tiling/tilingrules.cpp
+    scratchpad/scratchpadcontroller.cpp
+    scratchpad/scratchpaddbusinterface.cpp
     touch_input.cpp
     useractionprompt.cpp
     useractions.cpp
