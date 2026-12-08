@@ -416,22 +416,10 @@ void EmergeLayoutEngine::setTileRect(CustomTile *leaf, qreal mainPos, qreal cros
         return;
     }
 
-    // Partially visible: keep the tile inside the viewport so its overhang
-    // cannot spill onto the adjacent output. The main extent shrinks to the
-    // visible part (a straddler is cropped at the edge); the cross axis is left
-    // alone so stacked tiles keep their shares.
-    qreal pos = mainPos;
-    qreal extent = mainExtent;
-    if (pos < 0.0) {
-        extent += pos; // pos is negative — drop the off-screen overhang
-        pos = 0.0;
-    }
-    if (pos + extent > 1.0) {
-        extent = 1.0 - pos;
-    }
-    extent = qBound(MinColumnExtent, extent, qreal(1.0));
-
-    leaf->setRelativeGeometry(makeRect(pos, crossPos, extent, crossExtent));
+    // Partially visible: keep the tile's real position and size. The overhang
+    // is not drawn on the neighbouring output because the window is confined
+    // to this output (Window::tiledOutput), so no cropping is needed here.
+    leaf->setRelativeGeometry(makeRect(mainPos, crossPos, mainExtent, crossExtent));
 }
 
 bool EmergeLayoutEngine::isKweriPolicy() const
@@ -2055,6 +2043,21 @@ void EmergeLayoutEngine::switchPresetColumnWidth()
         m_columns[m_activeColumnIdx].width.userSet = true;
     }
     updateViewForWidthChange(m_activeColumnIdx, oldViewOffset);
+    reflow();
+}
+
+void EmergeLayoutEngine::centerColumn()
+{
+    if (m_activeColumnIdx < 0 || m_activeColumnIdx >= m_columns.size()) {
+        return;
+    }
+    // Scroll the whole strip so the active column sits in the middle. The
+    // clamp keeps the scroll mode's limits, so edge modes still pin the first
+    // and last columns to the viewport edge.
+    m_viewAnchor = columnStripPos(m_activeColumnIdx) - clampViewOffset(centeredOffsetFor(m_activeColumnIdx));
+    // An explicit view change drops any pending return target, like
+    // setActiveColumn().
+    m_returnTo = {};
     reflow();
 }
 

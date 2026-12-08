@@ -237,6 +237,10 @@ TilingController::TilingController(Workspace *workspace)
         // The active output's strip is what the D-Bus bridge reports, so a
         // focus move between monitors republishes its viewport.
         connect(m_workspace, &Workspace::activeOutputChanged, this, &TilingController::publishEmergeViewport);
+        // Parked and straddling Emerge positions depend on where every output
+        // sits, so recompute them once per output reconfiguration. Removed
+        // outputs' tile managers are gone by the time this is emitted.
+        connect(m_workspace, &Workspace::outputsChanged, this, &TilingController::reflowEmergeEngines);
     }
 
     // Hold long-lived KSharedConfig handles for the two config files we
@@ -612,6 +616,24 @@ void TilingController::applyEmergeSettingsToEngines()
         for (VirtualDesktop *desktop : VirtualDesktopManager::self()->desktops()) {
             if (auto *sc = qobject_cast<EmergeLayoutEngine *>(manager->layoutEngine(desktop))) {
                 configureEmergeEngine(sc);
+            }
+        }
+    }
+}
+
+void TilingController::reflowEmergeEngines()
+{
+    if (!m_workspace) {
+        return;
+    }
+    for (LogicalOutput *output : m_workspace->outputs()) {
+        TileManager *manager = m_workspace->tileManager(output);
+        if (!manager) {
+            continue;
+        }
+        for (VirtualDesktop *desktop : VirtualDesktopManager::self()->desktops()) {
+            if (auto *sc = qobject_cast<EmergeLayoutEngine *>(manager->layoutEngine(desktop))) {
+                sc->reflow();
             }
         }
     }
@@ -2352,6 +2374,16 @@ void TilingController::switchPresetColumnWidth()
         return;
     }
     engine->switchPresetColumnWidth();
+    updateBorders();
+}
+
+void TilingController::centerColumn()
+{
+    LayoutEngine *engine = activeLayoutEngine();
+    if (!engine) {
+        return;
+    }
+    engine->centerColumn();
     updateBorders();
 }
 

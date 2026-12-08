@@ -1083,15 +1083,28 @@ void TilingEmergeTest::testSecondOutputNoBleed()
     createTiledWindow(&m_surface3, &m_shellSurface3, &m_window3);
 
     // Centring the first column produces a negative offset; the second column
-    // straddles the right edge and must be cropped, and the third is parked.
+    // straddles the right edge and the third is parked. The straddler keeps its
+    // real width: it is confined to the first output via tiledOutput() rather
+    // than cropped, so its overhang is never painted on the second output.
     engine->focusColumn(0);
     verifyView(engine, -0.25, "centred first");
 
     for (Window *window : {m_window, m_window2, m_window3}) {
-        QVERIFY2(!window->moveResizeGeometry().intersects(secondGeometry),
-                 qPrintable(QStringLiteral("geometry %1 bleeds onto the second output")
-                                .arg(geomStr(window->moveResizeGeometry()))));
+        QCOMPARE(window->tiledOutput(), m_output);
     }
+
+    const RectF firstGeom = m_window->moveResizeGeometry();
+    const RectF straddleGeom = m_window2->moveResizeGeometry();
+    QVERIFY2(straddleGeom.intersects(secondGeometry),
+             qPrintable(QStringLiteral("geometry %1 does not straddle the edge").arg(geomStr(straddleGeom))));
+    QVERIFY2(qAbs(straddleGeom.width() - firstGeom.width()) <= 1.0,
+             qPrintable(QStringLiteral("straddling geometry %1 was cropped (first column %2)")
+                            .arg(geomStr(straddleGeom), geomStr(firstGeom))));
+
+    // The fully off-view column is parked away from every output.
+    QVERIFY2(!m_window3->moveResizeGeometry().intersects(secondGeometry),
+             qPrintable(QStringLiteral("geometry %1 bleeds onto the second output")
+                            .arg(geomStr(m_window3->moveResizeGeometry()))));
 }
 
 void TilingEmergeTest::testSideParkingFallsBackOnSecondOutput()

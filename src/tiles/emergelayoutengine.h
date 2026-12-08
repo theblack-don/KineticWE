@@ -193,6 +193,7 @@ public:
     void moveColumnLeft() override;
     void moveColumnRight() override;
     void switchPresetColumnWidth() override;
+    void centerColumn() override;
 
     /// Scroll the strip to the column holding @p window, if it is a strip
     /// tile. Called by TilingController when compositor focus changes, so the

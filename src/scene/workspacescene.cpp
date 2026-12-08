@@ -792,6 +792,16 @@ void WorkspaceScene::createStackingOrder()
         if (painted_delegate && painted_delegate->shouldHideWindow(windowItem->window())) {
             continue;
         }
+        if (const LogicalOutput *confinementOutput = painted_delegate ? painted_delegate->confinementOutput() : nullptr) {
+            // Windows confined to another output by a scrolling layout must
+            // not bleed into this one. Drop their pending repaints for this
+            // view, since nothing else will consume them.
+            const LogicalOutput *tiledOutput = windowItem->window()->tiledOutput();
+            if (tiledOutput && tiledOutput != confinementOutput) {
+                resetRepaintsHelper(windowItem, painted_delegate);
+                continue;
+            }
+        }
         if (windowItem->isVisible()) {
             windowItem->window()->ref();
             stacking_order.append(windowItem);

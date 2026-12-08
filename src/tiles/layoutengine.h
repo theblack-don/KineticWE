@@ -222,6 +222,11 @@ public:
     virtual void moveColumnLeft() {}
     virtual void moveColumnRight() {}
     virtual void switchPresetColumnWidth() {}
+    /**
+     * Emerge: scroll the strip so the active column is centred, within the
+     * scroll mode's limits. No-op for bounded layouts.
+     */
+    virtual void centerColumn() {}
 
     /**
      * Per-tile resize support. Bounded layouts return false and ignore

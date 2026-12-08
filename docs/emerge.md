@@ -123,16 +123,18 @@ byte-for-byte.
 
 **Off-view tiles are parked, not laid out beyond the edge.** Output-relative
 coordinates past `[0,1]` are still *global* KWin coordinates, so a column at
-`x > 1` on one monitor lands on the next monitor and KWin draws it there (there is
-no per-output clipping, and the tiling controller has no output-change migration
-hook). So `reflow()` distinguishes three cases per tile:
+`x > 1` on one monitor overlaps the next monitor. Windows of off-screen-capable tiles are
+therefore confined to their output through `Window::tiledOutput()`: the scene
+does not paint them on any other output, and input outside that output misses
+them. Emerge engines also reflow on `Workspace::outputsChanged`. `reflow()`
+distinguishes three cases per tile:
 
 - **fully off-view** → `parkTile()` moves it to `unionBottom + 1 + 16`, a region
   below *every* output that belongs to no monitor (ported from PlasmaZones'
   `kParkMargin`). This is topology-agnostic — no neighbour can draw it on any
   monitor layout, so the parked state never bleeds onto another screen;
-- **straddling** → the main extent is clamped to the visible part so the overhang
-  cannot spill onto an adjacent output;
+- **straddling** → the tile keeps its real position and size; the overhang is
+  cut off at the output edge because the window is confined to its output;
 - **fully visible** → normal relative geometry.
 
 The trade-off is animation direction: because the tile is parked below the
@@ -149,8 +151,8 @@ other half, so the normal gap to the tiled column is preserved. A gap smaller
 than `GapBetween` leaves the column fully hidden. Turn it off to use the fixed
 16 px fully-hidden margin instead. Before every side park the engine sweeps the region from the
 output edge to the parked rect against all other outputs; if any monitor
-intersects, that column falls back to the below-union park, so multi-monitor
-bleed is still impossible. Side parking takes precedence over the bottom peek
+intersects, that column falls back to the below-union park, so a parked
+column never lands inside another monitor. Side parking takes precedence over the bottom peek
 band: while `EmergeParkSideways` is enabled the band is ignored, so every
 off-view column either parks beside the output or falls back below it.
 
@@ -335,8 +337,8 @@ Follows PlasmaZones `ScrollStrip::relayout`:
    - Lay out tiles across the cross axis: Fixed/Preset take their px; Auto (weighted)
      share the remainder. For a tabbed column only the active tile is laid out; the
      rest share its hidden rect.
-   - Straddler handling: if `cropStraddlers` is false, clamp on-screen columns to the
-     work area; if true, keep their true rect (the compositor clips them).
+   - Straddler handling: keep their true rect; the compositor confines the window
+     to its output (`Window::tiledOutput()`).
 5. Convert each leaf's absolute pixel rect to relative geometry and
    `setRelativeGeometry` it.
 
@@ -454,6 +456,9 @@ them here:
 - `moveColumnLeft/Right` — reorder the active column with its neighbor; re-anchor.
 - `switchPresetColumnWidth` — cycle the active column's width to the next preset
   (niri `toggle_width` semantics: step strictly wider/taller, wrap at the ends).
+- `centerColumn` — scroll the strip so the active column is centred, clamped by
+  `clampViewOffset()` (edge modes keep the first/last column pinned to the edge).
+  Widths and focus are unchanged.
 - `adjustTileSize(window, weightDelta, axis)` — per-tile resize: delta on the cross
   (stack) weight for a Normal column, or the owned height for a Tabbed column; delta
   on the main axis adjusts the column width toward a neighbor. Port the
@@ -489,8 +494,9 @@ them here:
    geometry reservation logic.
 
 5. **Crop straddlers.** Clamping vs. cropping a column that straddles the output edge
-   is a behavior distinction. Phase A: clamp (simpler, matches a "window clipped by
-   the output" look). `cropStraddlers = true` is a later refinement.
+   is a behavior distinction. Phase A clamped; straddlers now keep their real size
+   and are confined to their output via `Window::tiledOutput()`
+   (see `docs/emerge-multimonitor-bleed.md`).
 
 6. **Persistence.** PlasmaZones persists strip state per context. KineticWE's other
    layouts rebuild from the window set on attach — no state to persist for a simple
@@ -527,8 +533,8 @@ them here:
 4. **Tabbed indicator rendering:** deferred to a later phase (Phase C+). Phase A/B
    ship a Tabbed column showing the active window only; the geometry reservation is
    kept.
-5. **`cropStraddlers`:** Phase A **clamps** straddling columns to the output; revisit
-   after testing.
+5. **`cropStraddlers`:** resolved: straddlers keep their real size and the window
+   is confined to its output via `Window::tiledOutput()`.
 
 ---
 
@@ -580,8 +586,9 @@ Implemented:
 - **`src/tiles/tile.h` / `.cpp`** and **`src/tiles/customtile.cpp`** — the gated
   `Tile::allowOffscreen` flag (§ 3.2), default off; every other layout unchanged.
 - **Multi-monitor parking** — off-view tiles are moved below the union of all
-  outputs, straddlers clamped to the edge (§ 3.2), so a column scrolled off one
-  monitor cannot appear on the next. `EmergeParkSideways` (default on) parks
+  outputs, and straddlers keep their real size but are confined to their output
+  via `Window::tiledOutput()` (§ 3.2), so a column scrolled off one monitor
+  cannot appear on the next. `EmergeParkSideways` (default on) parks
   them beside the strip instead, with a per-column output sweep that falls back
   to the below-union park whenever a monitor is in the way.
 - **`src/tiles/layoutengine.h` / `.cpp`** — `LayoutKind::Emerge = 6` plus the
@@ -623,8 +630,6 @@ Deferred (Phase C+, needs your go-ahead):
   **indicator strip** beside it is not painted).
 - **Strip persistence** (order/focus not saved across restarts; a closed column's
   width intent is not restored).
-- **`cropStraddlers`**: straddlers are still clamped to the viewport edge (see
-  § 3.2), not left to the compositor's own clipping.
 
 ## 12. Kweri parity
 
@@ -853,8 +858,8 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
   viewport's leading/trailing edge, nearest-to-viewport first, preserving strip
   order and the column's cross layout, so they slide in from the side. Each park
   sweeps the region from the output edge to the parked rect against every other
-  output and falls back to the below-union park when a monitor intersects, keeping
-  multi-monitor bleed impossible. Peeked columns keep the bottom peek band unless
+  output and falls back to the below-union park when a monitor intersects, so a
+  parked column never lands inside another monitor. Peeked columns keep the bottom peek band unless
   sideways parking is on (Revision 24 makes sideways parking take precedence);
   with the key off, parking is unchanged.
 - **Wiring and coverage.** Config read/push in `TilingController`, kcfg and
@@ -886,7 +891,8 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
   and closing the new active column restores both.
 - **Minimum sizes are now enforced.** The cross-axis distribution applies kiri's
   minimum-size fix-up under both policies; a stack may overflow the column
-  instead of shrinking a window below its minimum. Straddlers remain clamped.
+  instead of shrinking a window below its minimum. (Straddlers were still
+  clamped then; they now keep their real size and are confined to their output.)
   The full cross extent is distributed (the tile system already carves the gaps)
   and the pixel minimum/maximum bounds include the per-position gap trim, so a
   non-zero `GapBetween` no longer leaves a void at the bottom of a stack.
@@ -1035,7 +1041,8 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 
 **Revision 1 (earlier this session):**
 - **Multi-monitor parking**: off-view tiles moved below the union of all outputs
-  (§ 3.2); straddlers clamped to the visible part (no neighbor bleed).
+  (§ 3.2); straddlers clamped to the visible part. (Superseded: straddlers now
+  keep their real size and are confined to their output via `Window::tiledOutput()`.)
 - **First window full width**: `rebalanceColumnWidths()` — one column at `1.0`,
   two at `0.5` each, three or more at `0.5` each so the strip scrolls.
 - **Swap verb**: `moveWindow(window, delta)` swaps the window `delta` positions
@@ -1157,7 +1164,7 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 - **Reverted the park position** to just below the union of all outputs. The
   side-park gave the nicer sideways slide but crossed a neighbouring monitor
   during the animation on multi-monitor setups; the below-union park is
-  topology-safe and never bleeds. (Same mechanical fix in either case; the
+  topology-safe: a parked column never lands inside another monitor. (Same mechanical fix in either case; the
   `geometrychange` effect animates from the previous geometry, so the return
   slides up from the bottom.)
 
@@ -1177,6 +1184,8 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 - **Preset-width shortcut**: `TilingController::switchPresetColumnWidth()` plus the
   KGlobalAccel action `Tiling Emerge: Switch Column Width Preset` (no default
   binding).
+- **Center-column shortcut**: `TilingController::centerColumn()` plus the
+  KGlobalAccel action `Tiling Emerge: Center Column` (default `Meta+H`).
 - **Kinetic Settings**: `Emerge` added to the layout lists; a new **Emerge**
   section on the tiling page exposes strip direction, centering, preset widths /
   heights, respect-minimum-size and center-short-columns. The compositor now reads

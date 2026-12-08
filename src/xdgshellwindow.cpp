@@ -1774,6 +1774,11 @@ void XdgToplevelWindow::setFullScreen(bool set)
 
     if (set) {
         const LogicalOutput *output = m_fullScreenRequestedOutput ? m_fullScreenRequestedOutput.data() : moveResizeOutput();
+        if (!m_fullScreenRequestedOutput && tiledOutput()) {
+            // A window confined by a scrolling layout fullscreens on its own
+            // output, even if most of it overhangs a neighbour.
+            output = tiledOutput();
+        }
         setFullscreenGeometryRestore(moveResizeGeometry());
         moveResize(workspace()->clientArea(FullScreenArea, this, output));
     } else {

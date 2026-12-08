@@ -6,6 +6,7 @@
 
 #include "scene/scene.h"
 #include "core/backendoutput.h"
+#include "core/output.h"
 #include "core/outputlayer.h"
 #include "core/pixelgrid.h"
 #include "core/renderviewport.h"
@@ -297,6 +298,25 @@ bool SceneView::shouldRenderHole(Item *item) const
     return std::ranges::any_of(m_underlayViews, [item](RenderView *view) {
         return view->shouldRenderItem(item);
     });
+}
+
+LogicalOutput *SceneView::confinementOutput() const
+{
+    LogicalOutput *output = logicalOutput();
+    if (!output) {
+        return nullptr;
+    }
+    // Output views snap their viewport to the device pixel grid, so allow
+    // sub-pixel differences from the logical output geometry.
+    const RectF geometry = output->geometryF();
+    const auto near = [](qreal a, qreal b) {
+        return std::abs(a - b) < 1.0;
+    };
+    if (!near(m_viewport.left(), geometry.left()) || !near(m_viewport.top(), geometry.top())
+        || !near(m_viewport.right(), geometry.right()) || !near(m_viewport.bottom(), geometry.bottom())) {
+        return nullptr;
+    }
+    return output;
 }
 
 Scene *SceneView::scene() const
