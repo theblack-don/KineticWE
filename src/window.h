@@ -1055,6 +1055,12 @@ public:
 
     RectF iconGeometry() const;
 
+    /**
+     * Whether the window currently belongs to a scratchpad. Scratchpad
+     * windows are never placed into tiling layouts.
+     */
+    bool isScratchpadWindow() const;
+    void setScratchpadWindow(bool set);
     void setMinimized(bool set);
     bool isMinimized() const
     {
@@ -1481,6 +1487,7 @@ Q_SIGNALS:
     void desktopsChanged();
     void activitiesChanged();
     void minimizedChanged();
+    void scratchpadWindowChanged();
     void paletteChanged(const QPalette &p);
     void colorSchemeChanged();
     void captionChanged();
@@ -1839,6 +1846,7 @@ protected:
     bool m_keepBelow = false;
     bool m_demandsAttention = false;
     bool m_minimized = false;
+    bool m_inScratchpad = false;
     bool m_suspended = false;
     bool m_excludeFromCapture = false;
     QTimer *m_autoRaiseTimer = nullptr;

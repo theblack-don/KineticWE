@@ -15,6 +15,7 @@
 #include "kinetic-settings/src/keyboard_page.h"
 #include "kinetic-settings/src/keybinds_page.h"
 #include "kinetic-settings/src/pointing_devices_page.h"
+#include "kinetic-settings/src/scratchpad_page.h"
 #include "kinetic-settings/src/shadows_page.h"
 #include "kinetic-settings/src/tiling_page.h"
 #include "kinetic-settings/src/window_behavior_page.h"
@@ -103,6 +104,7 @@ private:
     Workspaces,
     Tiling,
     WindowRules,
+    Scratchpad,
     Keyboard,
     Mouse,
     Touchpad,
@@ -177,6 +179,8 @@ private:
   [[nodiscard]] DesktopEffectsPage::Callbacks desktopEffectsPageCallbacks();
   [[nodiscard]] BlurPage::Filter blurFilter() const;
   [[nodiscard]] BlurPage::Callbacks blurPageCallbacks();
+  [[nodiscard]] ScratchpadPage::Filter scratchpadFilter() const;
+  [[nodiscard]] ScratchpadPage::Callbacks scratchpadPageCallbacks();
   [[nodiscard]] ShadowsPage::Filter shadowsFilter() const;
   [[nodiscard]] ShadowsPage::Callbacks shadowsPageCallbacks();
   [[nodiscard]] AnimationsPage::Filter animationsFilter() const;
@@ -221,6 +225,7 @@ private:
   std::unique_ptr<PointingDevicesPage> m_mousePage;
   std::unique_ptr<PointingDevicesPage> m_touchpadPage;
   std::unique_ptr<WindowRulesPage> m_windowRulesPage;
+  std::unique_ptr<ScratchpadPage> m_scratchpadPage;
   std::unique_ptr<WindowBehaviorPage> m_windowBehaviorPage;
   std::unique_ptr<DisplayPage> m_displayPage;
   std::unique_ptr<HotCornersPage> m_hotCornersPage;

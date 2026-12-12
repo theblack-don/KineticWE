@@ -177,6 +177,9 @@ void KineticSettingsWindow::open() {
   if (m_windowRulesPage == nullptr) {
     m_windowRulesPage = std::make_unique<WindowRulesPage>(*m_bus, *m_wayland);
   }
+  if (m_scratchpadPage == nullptr) {
+    m_scratchpadPage = std::make_unique<ScratchpadPage>(*m_bus);
+  }
   if (m_windowBehaviorPage == nullptr) {
     m_windowBehaviorPage = std::make_unique<WindowBehaviorPage>(*m_bus);
   }
@@ -228,6 +231,7 @@ void KineticSettingsWindow::open() {
   m_mousePage->reloadFromDisk();
   m_touchpadPage->reloadFromDisk();
   m_windowRulesPage->reloadFromDisk();
+  m_scratchpadPage->reloadFromDisk();
   m_windowBehaviorPage->reloadFromDisk();
   m_appearancePage->reloadFromDisk();
   m_iconsPage->reloadFromDisk();
@@ -768,6 +772,38 @@ BlurPage::Callbacks KineticSettingsWindow::blurPageCallbacks() {
   };
 }
 
+ScratchpadPage::Filter KineticSettingsWindow::scratchpadFilter() const {
+  return ScratchpadPage::Filter{
+      .searchQuery = m_searchQuery,
+      .showAdvanced = m_showAdvanced,
+      .showOverriddenOnly = m_showOverriddenOnly,
+  };
+}
+
+ScratchpadPage::Callbacks KineticSettingsWindow::scratchpadPageCallbacks() {
+  return ScratchpadPage::Callbacks{
+      .requestRebuild =
+          [this]() {
+            clearArmedResets();
+            requestSceneRebuild();
+          },
+      .armReset =
+          [this](std::string keyPath) {
+            m_armedResetKeyPath = std::move(keyPath);
+            m_resetPageArmed = false;
+            requestContentRebuild();
+          },
+      .confirmReset =
+          [this](std::string keyPath) {
+            clearArmedResets();
+            if (m_scratchpadPage != nullptr) {
+              m_scratchpadPage->resetKeyPath(keyPath);
+            }
+            requestSceneRebuild();
+          },
+  };
+}
+
 ShadowsPage::Filter KineticSettingsWindow::shadowsFilter() const {
   return ShadowsPage::Filter{
       .searchQuery = m_searchQuery,
@@ -1003,6 +1039,9 @@ void KineticSettingsWindow::applyActivePage() {
   case ActivePage::WindowRules:
     applied = m_windowRulesPage != nullptr && m_windowRulesPage->applyAll();
     break;
+  case ActivePage::Scratchpad:
+    applied = m_scratchpadPage != nullptr && m_scratchpadPage->applyAll();
+    break;
   case ActivePage::WindowBehavior:
     applied = m_windowBehaviorPage != nullptr && m_windowBehaviorPage->applyAll();
     break;
@@ -1101,6 +1140,11 @@ void KineticSettingsWindow::resetActivePage() {
       m_windowRulesPage->resetAll();
     }
     break;
+  case ActivePage::Scratchpad:
+    if (m_scratchpadPage != nullptr) {
+      m_scratchpadPage->resetAll();
+    }
+    break;
   case ActivePage::WindowBehavior:
     if (m_windowBehaviorPage != nullptr) {
       m_windowBehaviorPage->resetAll();
@@ -1178,6 +1222,8 @@ bool KineticSettingsWindow::activeHasPending() const {
     return m_tilingPage != nullptr && m_tilingPage->hasPending();
   case ActivePage::WindowRules:
     return m_windowRulesPage != nullptr && m_windowRulesPage->hasPending();
+  case ActivePage::Scratchpad:
+    return m_scratchpadPage != nullptr && m_scratchpadPage->hasPending();
   case ActivePage::WindowBehavior:
     return m_windowBehaviorPage != nullptr && m_windowBehaviorPage->hasPending();
   case ActivePage::Workspaces:
@@ -1226,6 +1272,8 @@ bool KineticSettingsWindow::activeHasResettableSettings() const {
     return m_tilingPage != nullptr && !m_tilingPage->resettableKeyPaths().empty();
   case ActivePage::WindowRules:
     return m_windowRulesPage != nullptr && !m_windowRulesPage->resettableKeyPaths().empty();
+  case ActivePage::Scratchpad:
+    return m_scratchpadPage != nullptr && !m_scratchpadPage->resettableKeyPaths().empty();
   case ActivePage::WindowBehavior:
     return m_windowBehaviorPage != nullptr && !m_windowBehaviorPage->resettableKeyPaths().empty();
   case ActivePage::Workspaces:
@@ -1256,6 +1304,7 @@ bool KineticSettingsWindow::anyPageHasPending() const {
   const auto pending = [](const auto& page) { return page != nullptr && page->hasPending(); };
   return pending(m_tilingPage) || pending(m_workspacesPage) || pending(m_keybindsPage) || pending(m_keyboardPage)
       || pending(m_mousePage) || pending(m_touchpadPage) || pending(m_windowRulesPage)
+      || pending(m_scratchpadPage)
       || pending(m_windowBehaviorPage) || pending(m_displayPage) || pending(m_hotCornersPage)
       || pending(m_appearancePage) || pending(m_iconsPage) || pending(m_cursorsPage) || pending(m_fontsPage)
       || pending(m_desktopEffectsPage) || pending(m_blurPage) || pending(m_animationsPage)
@@ -1276,6 +1325,7 @@ void KineticSettingsWindow::applyAllPages() {
   applyPending(m_mousePage);
   applyPending(m_touchpadPage);
   applyPending(m_windowRulesPage);
+  applyPending(m_scratchpadPage);
   applyPending(m_windowBehaviorPage);
   applyPending(m_displayPage);
   applyPending(m_hotCornersPage);
@@ -1546,6 +1596,7 @@ std::unique_ptr<Node> KineticSettingsWindow::buildSidebar(float scale) {
     addSubNav(ActivePage::Workspaces, "device-desktop", "Workspaces");
     addSubNav(ActivePage::Tiling, "layout-grid", "Tiling");
     addSubNav(ActivePage::WindowRules, "window", "Window Rules");
+    addSubNav(ActivePage::Scratchpad, "stack-2", "Scratchpad");
   }
 
   addCategory("System", m_systemExpanded, [this]() {
@@ -1601,6 +1652,8 @@ std::string_view KineticSettingsWindow::pageKeywords(ActivePage page) {
     return "window management tiling tiles layout gaps";
   case ActivePage::WindowRules:
     return "window management window rules title bar opacity";
+  case ActivePage::Scratchpad:
+    return "window management scratchpad scratch pad pads hidden toggle summon dim dimming backdrop background";
   case ActivePage::DefaultApps:
     return "system default apps applications browser terminal portals portal file picker chooser gtk "
            "xdg-desktop-portal screensharing";
@@ -1699,6 +1752,11 @@ std::unique_ptr<Node> KineticSettingsWindow::buildPageNodeWithQuery(ActivePage p
   case ActivePage::WindowRules:
     if (m_windowRulesPage != nullptr) {
       return m_windowRulesPage->build(uiScale(), windowRulesFilter(), windowRulesPageCallbacks());
+    }
+    break;
+  case ActivePage::Scratchpad:
+    if (m_scratchpadPage != nullptr) {
+      return m_scratchpadPage->build(uiScale(), scratchpadFilter(), m_armedResetKeyPath, scratchpadPageCallbacks());
     }
     break;
   case ActivePage::WindowBehavior:
@@ -1809,7 +1867,8 @@ void KineticSettingsWindow::rebuildSearchResults(Renderer& renderer) {
       ActivePage::Mouse,               ActivePage::Touchpad,          ActivePage::Keybinds,
       ActivePage::Displays,            ActivePage::HotCorners,        ActivePage::WindowBehavior,
       ActivePage::Workspaces,          ActivePage::Tiling,            ActivePage::WindowRules,
-      ActivePage::DefaultApps,         ActivePage::Accessibility,     ActivePage::Autostart,
+      ActivePage::Scratchpad,          ActivePage::DefaultApps,       ActivePage::Accessibility,
+      ActivePage::Autostart,
   };
 
   // Title Bars (window decoration previews), Icons and Cursors rescan the

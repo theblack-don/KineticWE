@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Category": "Focus",
+        "Description": "Darken everything except the scratchpad while it is shown",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Scratchpad Dim"
+    }
+}
