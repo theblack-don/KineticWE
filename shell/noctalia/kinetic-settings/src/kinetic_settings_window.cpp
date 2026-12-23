@@ -1,6 +1,7 @@
 #include "kinetic_settings_window.h"
 
 #include "compositors/compositor_platform.h"
+#include "core/deferred_call.h"
 #include "core/input/key_symbols.h"
 #include "core/log.h"
 #include "i18n/i18n.h"
@@ -109,48 +110,60 @@ void KineticSettingsWindow::open() {
   }
   m_output = output;
 
-  const float scale = uiScale();
-  float desiredWidth = kWindowWidth * scale;
-  float desiredHeight = kWindowHeight * scale;
-  if (const WaylandOutput* info = m_wayland->findOutputByWl(output); info != nullptr && info->hasUsableGeometry()) {
-    const float outputW = static_cast<float>(info->effectiveLogicalWidth());
-    const float outputH = static_cast<float>(info->effectiveLogicalHeight());
-    if (outputW >= outputH) {
-      desiredHeight = std::clamp(outputH * kWindowOutputFraction, kWindowMinHeight * scale, outputH);
-      desiredWidth = std::clamp(desiredHeight * kGoldenRatio, kWindowMinWidth * scale, outputW);
-    } else {
-      desiredWidth = std::clamp(outputW * kWindowOutputFraction, kWindowMinWidth * scale, outputW);
-      desiredHeight = std::clamp(desiredWidth * kGoldenRatio, kWindowMinHeight * scale, outputH);
-    }
+  const bool hadSurface = m_surface != nullptr;
+  if (m_surface != nullptr && !m_surface->remap()) {
+    m_surface.reset();
   }
 
-  m_surface = std::make_unique<ToplevelSurface>(*m_wayland);
-  m_surface->setRenderContext(m_renderContext);
-  m_surface->setAnimationManager(&m_animations);
-  m_surface->setClosedCallback([this]() { destroyWindow(); });
-  m_surface->setConfigureCallback([this](std::uint32_t /*width*/, std::uint32_t /*height*/) {
-    if (m_surface != nullptr) {
-      m_surface->requestLayout();
+  const float scale = uiScale();
+  if (m_surface == nullptr) {
+    float desiredWidth = kWindowWidth * scale;
+    float desiredHeight = kWindowHeight * scale;
+    if (const WaylandOutput* info = m_wayland->findOutputByWl(output); info != nullptr && info->hasUsableGeometry()) {
+      const float outputW = static_cast<float>(info->effectiveLogicalWidth());
+      const float outputH = static_cast<float>(info->effectiveLogicalHeight());
+      if (outputW >= outputH) {
+        desiredHeight = std::clamp(outputH * kWindowOutputFraction, kWindowMinHeight * scale, outputH);
+        desiredWidth = std::clamp(desiredHeight * kGoldenRatio, kWindowMinWidth * scale, outputW);
+      } else {
+        desiredWidth = std::clamp(outputW * kWindowOutputFraction, kWindowMinWidth * scale, outputW);
+        desiredHeight = std::clamp(desiredWidth * kGoldenRatio, kWindowMinHeight * scale, outputH);
+      }
     }
-  });
-  m_surface->setPrepareFrameCallback([this](bool needsUpdate, bool needsLayout) {
-    prepareFrame(needsUpdate, needsLayout);
-  });
-  m_surface->setUpdateCallback([]() {});
 
-  ToplevelSurfaceConfig cfg{
-      .width = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::round(desiredWidth))),
-      .height = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::round(desiredHeight))),
-      .minWidth = static_cast<std::uint32_t>(std::round(kWindowMinWidth * scale)),
-      .minHeight = static_cast<std::uint32_t>(std::round(kWindowMinHeight * scale)),
-      .title = "Kinetic Settings",
-      .appId = "dev.kineticwe.Settings",
-      .decorated = true,
-  };
-  if (!m_surface->initialize(output, cfg)) {
-    kLog.warn("kinetic-settings: failed to create toplevel surface");
-    m_surface.reset();
-    return;
+    m_surface = std::make_unique<ToplevelSurface>(*m_wayland);
+    m_surface->setRenderContext(m_renderContext);
+    m_surface->setAnimationManager(&m_animations);
+    m_surface->setClosedCallback([this]() { destroyWindow(); });
+    m_surface->setConfigureCallback([this](std::uint32_t /*width*/, std::uint32_t /*height*/) {
+      if (m_surface != nullptr) {
+        m_surface->requestLayout();
+      }
+    });
+    m_surface->setPrepareFrameCallback([this](bool needsUpdate, bool needsLayout) {
+      prepareFrame(needsUpdate, needsLayout);
+    });
+    m_surface->setUpdateCallback([]() {});
+
+    ToplevelSurfaceConfig cfg{
+        .width = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::round(desiredWidth))),
+        .height = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::round(desiredHeight))),
+        .minWidth = static_cast<std::uint32_t>(std::round(kWindowMinWidth * scale)),
+        .minHeight = static_cast<std::uint32_t>(std::round(kWindowMinHeight * scale)),
+        .title = "Kinetic Settings",
+        .appId = "dev.kineticwe.Settings",
+        .decorated = true,
+    };
+    if (!m_surface->initialize(output, cfg)) {
+      kLog.warn("kinetic-settings: failed to create toplevel surface");
+      m_surface.reset();
+      return;
+    }
+  } else {
+    m_surface->setMinSize(
+        static_cast<std::uint32_t>(std::round(kWindowMinWidth * scale)),
+        static_cast<std::uint32_t>(std::round(kWindowMinHeight * scale))
+    );
   }
 
   m_rebuildRequested = true;
@@ -242,14 +255,27 @@ void KineticSettingsWindow::open() {
   m_fontsPage->reloadFromDisk();
   m_displayPage->reloadFromDisk();
   m_hotCornersPage->reloadFromDisk();
-  m_selectPopup = std::make_unique<SelectDropdownPopup>(*m_wayland, *m_renderContext);
+  if (m_selectPopup == nullptr) {
+    m_selectPopup = std::make_unique<SelectDropdownPopup>(*m_wayland, *m_renderContext);
+  }
   m_selectPopup->setParent(m_surface->xdgSurface(), m_surface->wlSurface(), m_output);
   m_surface->requestLayout();
   focusWindow(*m_platform, *m_wayland, m_surface->wlSurface());
+  if (hadSurface) {
+    const auto refocus = [this] {
+      if (isOpen()) {
+        focusWindow(*m_platform, *m_wayland, m_surface->wlSurface());
+      }
+    };
+    DeferredCall::callLater(refocus);
+  }
 }
 
 void KineticSettingsWindow::close() {
-  destroyWindow();
+  if (!isOpen()) {
+    return;
+  }
+  hideWindow();
 }
 
 void KineticSettingsWindow::toggle() {
@@ -261,6 +287,20 @@ void KineticSettingsWindow::toggle() {
 }
 
 void KineticSettingsWindow::destroyWindow() {
+  resetWindowState();
+  m_surface.reset();
+}
+
+void KineticSettingsWindow::hideWindow() {
+  resetWindowState();
+  // Keep the wl_surface/role alive across close/open so a new surface is not created
+  // (and Mesa/kopper keeps its cached VkSurface for this address).
+  if (m_surface != nullptr) {
+    m_surface->unmap();
+  }
+}
+
+void KineticSettingsWindow::resetWindowState() {
   if (m_shortcutInhibitor != nullptr) {
     zwp_keyboard_shortcuts_inhibitor_v1_destroy(m_shortcutInhibitor);
     m_shortcutInhibitor = nullptr;
@@ -275,11 +315,13 @@ void KineticSettingsWindow::destroyWindow() {
     m_surface->setSceneRoot(nullptr);
   }
   m_sceneRoot.reset();
-  m_surface.reset();
+  // The surface can outlive this scene across a hide; no stale animation callback may tick.
+  m_animations.cancelAll();
   m_output = nullptr;
   m_background = nullptr;
   m_pageContainer = nullptr;
   m_mainContainer = nullptr;
+  m_groupJumpRow = nullptr;
   m_searchInput = nullptr;
   m_focusSearchOnRebuild = false;
   m_searchDebounceTimer.stop();
@@ -294,7 +336,10 @@ void KineticSettingsWindow::destroyWindow() {
 }
 
 bool KineticSettingsWindow::ownsKeyboardSurface(wl_surface* surface) const noexcept {
-  if (m_surface != nullptr && surface == m_surface->wlSurface()) {
+  if (!isOpen() || surface == nullptr) {
+    return false;
+  }
+  if (surface == m_surface->wlSurface()) {
     return true;
   }
   return m_selectPopup != nullptr && m_selectPopup->isSelectDropdownOpen()
@@ -2021,6 +2066,10 @@ bool KineticSettingsWindow::onPointerEvent(const PointerEvent& event) {
 
 void KineticSettingsWindow::updateKeyboardShortcutInhibit() {
   if (!isOpen() || m_surface == nullptr || m_wayland == nullptr) {
+    if (m_shortcutInhibitor != nullptr) {
+      zwp_keyboard_shortcuts_inhibitor_v1_destroy(m_shortcutInhibitor);
+      m_shortcutInhibitor = nullptr;
+    }
     return;
   }
   const bool capturing = m_keybindsPage != nullptr && m_keybindsPage->isCapturing();

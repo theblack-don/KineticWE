@@ -31,6 +31,9 @@ public:
   using Surface::initialize;
   bool initialize() override { return false; }
   bool initialize(wl_output* output, const ToplevelSurfaceConfig& config);
+  // Re-maps a toplevel hidden by unmap(): performs the initial commit required after
+  // unmapping and holds rendering until the configure that follows it.
+  bool remap() override;
 
   void setClosedCallback(std::function<void()> callback);
   void setMinSize(std::uint32_t minWidth, std::uint32_t minHeight);
@@ -85,4 +88,8 @@ private:
   std::int32_t m_lastToplevelHeight = 0;
   bool m_maximized = false, m_fullscreen = false, m_activated = false;
   bool m_pendingMaximized = false, m_pendingFullscreen = false, m_pendingActivated = false;
+  // A closed role must not be reused; unmap leaves it alive for a remap instead.
+  bool m_closed = false;
+  // Restored on remap: the compositor resets the toplevel role when it sees the null buffer.
+  ToplevelSurfaceConfig m_config;
 };

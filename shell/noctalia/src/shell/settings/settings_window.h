@@ -158,6 +158,10 @@ public:
 
 private:
   void destroyWindow();
+  // Tears down the window content. hideWindow() keeps the toplevel surface and unmaps it,
+  // destroyWindow() also releases it.
+  void resetWindowState();
+  void hideWindow();
   void openBrowserUrl(std::string url);
   bool shouldUseModalDialogs() const noexcept;
   void prepareFrame(bool needsUpdate, bool needsLayout);

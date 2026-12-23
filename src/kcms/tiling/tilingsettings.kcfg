@@ -193,6 +193,10 @@
       <label>Open new Emerge columns in tabbed display mode, showing only the active window of each column.</label>
       <default>false</default>
     </entry>
+    <entry name="emergeKeepWindowSize" key="EmergeKeepWindowSize" type="Bool">
+      <label>Keep partially visible Emerge windows at full size and slide them off the output instead of shrinking them to the visible part. When another monitor sits beside the output, the overhang on that side is cropped so the window never draws there. Disabling shrinks partially visible windows to the visible part.</label>
+      <default>true</default>
+    </entry>
     <entry name="emergePresetColumnWidths" key="EmergePresetColumnWidths" type="StringList">
       <label>Column-width presets cycled through by the Emerge layout, as fractions of the work area (0-1).</label>
       <default code="true">QStringList{QStringLiteral("0.333"), QStringLiteral("0.5"), QStringLiteral("0.667"), QStringLiteral("0.75"), QStringLiteral("1")}</default>

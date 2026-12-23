@@ -422,6 +422,7 @@ void TilingController::reconfigure()
     m_emergeCenterGridWhenFits = tilingGroup.readEntry("EmergeCenterGridWhenFits", false);
     m_emergeAlwaysCenterSingleColumn = tilingGroup.readEntry("EmergeAlwaysCenterSingleColumn", false);
     m_emergeTabbedByDefault = tilingGroup.readEntry("EmergeTabbedByDefault", false);
+    m_emergeKeepWindowSize = tilingGroup.readEntry("EmergeKeepWindowSize", true);
     applyEmergeSettingsToEngines();
 
     const QString borderModeString = tilingGroup.readEntry("TilingBorderMode", QStringLiteral("None"));
@@ -638,6 +639,7 @@ void TilingController::configureEmergeEngine(EmergeLayoutEngine *engine)
     engine->setEmergeCenterGridWhenFits(m_emergeCenterGridWhenFits);
     engine->setEmergeAlwaysCenterSingleColumn(m_emergeAlwaysCenterSingleColumn);
     engine->setEmergeTabbedByDefault(m_emergeTabbedByDefault);
+    engine->setEmergeKeepWindowSize(m_emergeKeepWindowSize);
     // Rules last: the policy and default width above decide what a column
     // falls back to when its rule is removed.
     engine->setEmergeWindowWidthRules(m_emergeAppWidths);

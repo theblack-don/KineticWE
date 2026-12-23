@@ -388,6 +388,9 @@ private:
     bool m_emergeCenterGridWhenFits = false;
     bool m_emergeAlwaysCenterSingleColumn = false;
     bool m_emergeTabbedByDefault = false;
+    // Keep partially visible columns at their true size and let them slide off
+    // the output instead of cropping them to the visible part.
+    bool m_emergeKeepWindowSize = true;
     QStringList m_enabledLayouts;
     BorderMode m_borderMode = BorderMode::None;
     qreal m_borderThickness = 2.0;

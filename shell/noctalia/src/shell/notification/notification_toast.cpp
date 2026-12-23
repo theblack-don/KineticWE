@@ -583,7 +583,7 @@ float NotificationToast::horizontalInnerPad(float scale) const {
 }
 
 void NotificationToast::onConfigReload() {
-  if (m_entries.empty() && m_instances.empty()) {
+  if (m_entries.empty()) {
     return;
   }
   ensureSurfaces();
@@ -631,7 +631,7 @@ void NotificationToast::onConfigReload() {
 }
 
 void NotificationToast::onOutputChange() {
-  if (m_entries.empty() && m_instances.empty()) {
+  if (m_entries.empty()) {
     return;
   }
   ensureSurfaces();
@@ -1071,7 +1071,7 @@ void NotificationToast::finishRemoval(uint32_t notificationId) {
   m_entries.erase(m_entries.begin() + static_cast<std::ptrdiff_t>(index));
 
   if (m_entries.empty()) {
-    destroySurfaces();
+    hideSurfaces();
   } else {
     ensureSurfaces();
     if (m_config != nullptr && m_config->config().notification.collapseOnDismiss) {
@@ -2337,6 +2337,9 @@ void NotificationToast::ensureSurfaces() {
     if (existingIt != m_instances.end()) {
       auto& inst = *existingIt;
       if (inst->surface != nullptr) {
+        if (!inst->surface->isRunning()) {
+          inst->surface->remap();
+        }
         if (inst->surface->marginTop() != margins.top
             || inst->surface->marginRight() != margins.right
             || inst->surface->marginBottom() != margins.bottom
@@ -2400,6 +2403,30 @@ void NotificationToast::ensureSurfaces() {
     kLog.debug("notification toast: surface created on {}", output.connectorName);
     m_instances.push_back(std::move(inst));
   }
+}
+
+void NotificationToast::hideSurfaces() {
+  for (auto& inst : m_instances) {
+    inst->animations.cancelAll();
+    // Drop focus before the card nodes owning the focused areas are destroyed.
+    inst->inputDispatcher.setSceneRoot(nullptr);
+    if (inst->sceneRoot != nullptr) {
+      for (auto& card : inst->cards) {
+        if (card.cardNode != nullptr) {
+          (void)inst->sceneRoot->removeChild(card.cardNode);
+        }
+      }
+    }
+    inst->cards.clear();
+    inst->pointerInside = false;
+    updateInputRegion(*inst);
+    if (inst->surface != nullptr) {
+      inst->surface->setKeyboardInteractivity(LayerShellKeyboard::None);
+      inst->surface->unmap();
+    }
+  }
+  m_entries.clear();
+  kLog.debug("notification toast: surfaces hidden");
 }
 
 void NotificationToast::destroySurfaces() {

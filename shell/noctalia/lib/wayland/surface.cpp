@@ -1176,8 +1176,35 @@ void Surface::renderNow() {
   }
 }
 
+void Surface::unmap() {
+  if (m_surface == nullptr) {
+    return;
+  }
+
+  cancelQueuedFrameWork();
+  cancelQueuedRender();
+  discardPendingFrameCallback();
+  m_pendingContentTimer.stop();
+  m_pendingContentDeadline.reset();
+  m_remapNeedsConfigure = m_remapNeedsConfigure || m_bufferAttached;
+  m_bufferAttached = false;
+
+  setRunning(false);
+  wl_surface_attach(m_surface, nullptr, 0, 0);
+  wl_surface_commit(m_surface);
+}
+
+bool Surface::remap() {
+  if (m_surface == nullptr) {
+    return false;
+  }
+  clearNeedsConfigureOnRemap();
+  setRunning(true);
+  return true;
+}
+
 void Surface::render() {
-  if (m_surface == nullptr || m_renderContext == nullptr || !m_renderTarget.isReady()) {
+  if (m_surface == nullptr || m_renderContext == nullptr || !m_renderTarget.isReady() || !m_running) {
     return;
   }
   if (m_firstFrameGate && !m_firstFrameGate()) {
@@ -1195,6 +1222,7 @@ void Surface::render() {
   const float renderMs =
       elapsedMs([this] { m_renderContext->renderScene(m_renderTarget, m_sceneRoot, m_overlayNode); });
   traceSurfaceEvent(*this, "render-end");
+  m_bufferAttached = true;
   recordSurfaceProfileEvent(*this, SurfaceProfileEvent::Render, renderMs);
   logSlowSurfaceOperation(
       renderMs, "surface render took {:.1F}ms ({}x{} logical, {}x{} buffer)", renderMs, m_width, m_height,
@@ -1295,6 +1323,8 @@ void Surface::destroySurface() {
 
   m_running = false;
   m_configured = false;
+  m_bufferAttached = false;
+  m_remapNeedsConfigure = false;
 }
 
 void Surface::preparePendingFrame() {
@@ -1371,7 +1401,7 @@ void Surface::cancelQueuedFrameWork() {
 void Surface::processQueuedFrameWork() {
   m_frameWorkQueued = false;
   recordSurfaceProfileEvent(*this, SurfaceProfileEvent::ProcessFrameWork);
-  if (m_surface == nullptr || !m_configured) {
+  if (m_surface == nullptr || !m_configured || !m_running) {
     m_frameTickPending = false;
     m_pendingFrameDeltaMs = 0.0F;
     return;
@@ -1465,7 +1495,7 @@ void Surface::cancelQueuedRender() {
 void Surface::renderQueuedFrame() {
   m_renderQueued = false;
   recordSurfaceProfileEvent(*this, SurfaceProfileEvent::ProcessQueuedRender);
-  if (m_surface == nullptr || !m_configured) {
+  if (m_surface == nullptr || !m_configured || !m_running) {
     return;
   }
 

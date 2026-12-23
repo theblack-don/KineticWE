@@ -26,12 +26,17 @@ A strip is an **unbounded, ordered list of columns**. The screen (work area) is 
 
 The defining invariant (the whole reason it is interesting):
 
-> **Inserting or removing a column NEVER resizes another column. Only the viewport
-> moves.**
+> **Inserting, removing or focusing a column NEVER resizes another column. Only
+> the viewport moves.**
 
 So opening a window slides the existing columns aside and scrolls the view; it does
-not re-divide the screen like a tiling layout does. Each column may stack several
-windows (Normal) or show one at a time with a tab indicator (Tabbed).
+not re-divide the screen like a tiling layout does. A partially visible column keeps
+its true extent and slides off the output, clipped at the screen edge, the way niri
+and umbriel present it. Only an overhang that would reach another output is cropped,
+and only on that side. `EmergeKeepWindowSize` (default on) controls this; disabling
+it restores the older behaviour that shrinks a partially visible column to the
+visible part. Each column may stack several windows (Normal) or show one at a time
+with a tab indicator (Tabbed).
 
 ---
 
@@ -131,8 +136,14 @@ hook). So `reflow()` distinguishes three cases per tile:
   below *every* output that belongs to no monitor (ported from PlasmaZones'
   `kParkMargin`). This is topology-agnostic — no neighbour can draw it on any
   monitor layout, so the parked state never bleeds onto another screen;
-- **straddling** → the main extent is clamped to the visible part so the overhang
-  cannot spill onto an adjacent output;
+- **straddling** → the column keeps its true main rect and slides off the output,
+  clipped at the screen edge. Only an overhang whose band (across the full cross
+  axis) would intersect another output is cropped, and only on that side, so
+  multi-monitor bleed stays impossible. A cropped sliver below the tile minimum
+  (`Tile::minimumSize()`, 0.15 relative) is parked instead, because
+  `setRelativeGeometry()` would otherwise widen it back across the cut edge.
+  `EmergeKeepWindowSize` (default on) enables this; turning it off restores the
+  old both-sides crop to the visible part;
 - **fully visible** → normal relative geometry.
 
 The trade-off is animation direction: because the tile is parked below the
@@ -335,8 +346,12 @@ Follows PlasmaZones `ScrollStrip::relayout`:
    - Lay out tiles across the cross axis: Fixed/Preset take their px; Auto (weighted)
      share the remainder. For a tabbed column only the active tile is laid out; the
      rest share its hidden rect.
-   - Straddler handling: if `cropStraddlers` is false, clamp on-screen columns to the
-     work area; if true, keep their true rect (the compositor clips them).
+   - Straddler handling (`EmergeKeepWindowSize`, default on): keep the true rect
+     and let the output clip it. Crop only the leading/trailing overhang whose
+     band (across the full cross axis) intersects another output; when a crop
+     leaves the extent below `Tile::minimumSize()` (0.15 relative), park the tile
+     so `setRelativeGeometry()` cannot widen it back over the cut edge. With the
+     toggle off, crop both overhangs to the visible part (the old behaviour).
 5. Convert each leaf's absolute pixel rect to relative geometry and
    `setRelativeGeometry` it.
 
@@ -468,8 +483,10 @@ them here:
 
 1. **Off-screen columns.** Handled by the gated `allowOffscreen` flag (§ 3.2) plus
    the **park-below-the-union** placement: an off-view window is moved to a region
-   below every output so it cannot render on a neighbouring monitor. Straddlers are
-   clamped to the visible part. Concern: moving windows on every relayout. Mitigation:
+   below every output so it cannot render on a neighbouring monitor. Straddlers
+   keep their true rect; only an overhang whose band intersects another output is
+   cropped, on that side (`EmergeKeepWindowSize`, default on), so keeping the size
+   cannot bleed onto a neighbour. Concern: moving windows on every relayout. Mitigation:
    the tile early-returns when `m_relativeGeometry == constrainedGeom`, and the park
    rect is stable (not view-dependent), so a parked window is not re-committed as the
    view scrolls. Keep this as a performance test.
@@ -488,9 +505,9 @@ them here:
    that should land **after** the core layout works. Defer rendering; keep the
    geometry reservation logic.
 
-5. **Crop straddlers.** Clamping vs. cropping a column that straddles the output edge
-   is a behavior distinction. Phase A: clamp (simpler, matches a "window clipped by
-   the output" look). `cropStraddlers = true` is a later refinement.
+5. **Crop straddlers.** Resolved: the default keeps a straddler's true size and
+   crops only an overhang that would reach another output. The old full crop to
+   the visible part is available by turning `EmergeKeepWindowSize` off.
 
 6. **Persistence.** PlasmaZones persists strip state per context. KineticWE's other
    layouts rebuild from the window set on attach — no state to persist for a simple
@@ -527,8 +544,9 @@ them here:
 4. **Tabbed indicator rendering:** deferred to a later phase (Phase C+). Phase A/B
    ship a Tabbed column showing the active window only; the geometry reservation is
    kept.
-5. **`cropStraddlers`:** Phase A **clamps** straddling columns to the output; revisit
-   after testing.
+5. **`cropStraddlers`:** resolved by `EmergeKeepWindowSize` (default on): straddlers
+   keep their true size and only an overhang toward another output is cropped;
+   disabling it restores the old clamp to the visible part.
 
 ---
 
@@ -580,10 +598,11 @@ Implemented:
 - **`src/tiles/tile.h` / `.cpp`** and **`src/tiles/customtile.cpp`** — the gated
   `Tile::allowOffscreen` flag (§ 3.2), default off; every other layout unchanged.
 - **Multi-monitor parking** — off-view tiles are moved below the union of all
-  outputs, straddlers clamped to the edge (§ 3.2), so a column scrolled off one
-  monitor cannot appear on the next. `EmergeParkSideways` (default on) parks
-  them beside the strip instead, with a per-column output sweep that falls back
-  to the below-union park whenever a monitor is in the way.
+  outputs, straddlers are cropped only on a side whose overhang would reach another
+  output (§ 3.2), so a column scrolled off one monitor cannot appear on the next.
+  `EmergeParkSideways` (default on) parks them beside the strip instead, with a
+  per-column output sweep that falls back to the below-union park whenever a
+  monitor is in the way.
 - **`src/tiles/layoutengine.h` / `.cpp`** — `LayoutKind::Emerge = 6` plus the
   string / display-name / from-string cases.
 - **`src/tiling/tilingcontroller.{h,cpp}`** — factory case, `[Tiling]` config read,
@@ -616,6 +635,7 @@ Config keys (global; `[Tiling]` group of `kineticwe.kwe`):
 | `EmergeCenterGridWhenFits` | Bool | false |
 | `EmergeAlwaysCenterSingleColumn` | Bool | false |
 | `EmergeTabbedByDefault` | Bool | false |
+| `EmergeKeepWindowSize` | Bool | true |
 
 Deferred (Phase C+, needs your go-ahead):
 
@@ -623,8 +643,6 @@ Deferred (Phase C+, needs your go-ahead):
   **indicator strip** beside it is not painted).
 - **Strip persistence** (order/focus not saved across restarts; a closed column's
   width intent is not restored).
-- **`cropStraddlers`**: straddlers are still clamped to the viewport edge (see
-  § 3.2), not left to the compositor's own clipping.
 
 ## 12. Kweri parity
 
@@ -647,6 +665,7 @@ keeps the below-union parking.
 | `EmergeCenterGridWhenFits` | bool | `false` | Centre a strip narrower than the view (edge modes) |
 | `EmergeAlwaysCenterSingleColumn` | bool | `false` | Centre a lone column |
 | `EmergeTabbedByDefault` | bool | `false` | New columns open tabbed (model only) |
+| `EmergeKeepWindowSize` | bool | `true` | Partially visible columns keep their true size; only an overhang toward another output is cropped |
 | `EmergeParkSideways` | bool | `true` | Park off-view columns beside the output (Kiri-like slide); overrides the peek band |
 | `EmergeSidePeek` | bool | `true` | Reveal the outer-gap/strut sliver of a sideways-parked column; no effect when sideways parking is off |
 
@@ -694,6 +713,14 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 
 ### 12.3 Behaviour notes
 
+- **Focus never resizes a column.** Focusing (scrolling) leaves every column's
+  stored extent untouched; a partially visible column keeps its true size and is
+  clipped at the output edge (`EmergeKeepWindowSize`, default on), except the side
+  whose overhang would reach another output, which is cropped. Two deliberate
+  exceptions resize at render time: the bottom peek band scales off-view columns
+  into its slots, and a lone visible normal column fills the tiled width while a
+  locked column is hidden. `windowGeometry()` still trims the outer-gap or half
+  gap-between margin on the edge where the window is clipped.
 - **Minimum sizes are honoured under both policies.** The cross-axis
   distribution splits the full extent by weight — `Tile::windowGeometry()`
   already carves the between-tile gaps out of the tiles — and promotes any auto
@@ -759,6 +786,26 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
   `TilingController`). These are compositor/effect concerns, not layout ones.
 
 ## 13. Revision history
+
+**Revision 30 (this session):**
+- **A focus scroll no longer resizes the previous window.** A partially visible
+  Emerge column keeps its true main-axis extent and slides off the output (niri /
+  umbriel style), clipped at the screen edge; only an overhang whose band on that
+  side intersects another output is cropped. The probe uses the work area, the
+  strip axis and the full cross axis, so a monitor that only touches at a corner
+  or along the other axis does not force a crop.
+- **New `[Tiling]` `EmergeKeepWindowSize` Bool (default `true`).** Read in
+  `TilingController::reconfigure()` (controller fallback `true`), pushed through
+  `configureEmergeEngine()`, engine member default `true`, and exposed in the
+  Noctalia Kinetic Settings page with a `true` fallback. The KCM has no detail UI
+  for it.
+- **Min-sliver guard.** When a neighbour-side crop leaves the main extent below
+  `Tile::minimumSize()` (0.15 relative), the tile is parked instead of letting
+  `setRelativeGeometry()` widen the sliver back across the cut edge.
+- **Coverage.** New `testStraddlerKeepsWidthOnFocus`,
+  `testVerticalStraddlerKeepsHeight`, `testKeepWindowSizeDisabledCrops` and
+  `testSecondOutputDiagonalAllowsOverhang`; `testSecondOutputNoBleed` now also
+  asserts the monitor-side crop and the neighbour-free leading overhang.
 
 **Revision 29 (this session):**
 - **Locked columns may side-peek.** The sideways-parking loops no longer force a

@@ -66,10 +66,14 @@ private Q_SLOTS:
     void testFullWidthAppRuleLocksColumn();
     void testFullWidthAppRuleSidePeek();
     void testLoneVisibleNormalFills();
+    void testStraddlerKeepsWidthOnFocus();
+    void testVerticalStraddlerKeepsHeight();
+    void testKeepWindowSizeDisabledCrops();
     // Keep the multi-output cases last: the second output persists for the rest
     // of the process once configured.
     void testSecondOutputNoBleed();
     void testSideParkingFallsBackOnSecondOutput();
+    void testSecondOutputDiagonalAllowsOverhang();
 
 private:
     void createTiledWindow(std::unique_ptr<KWayland::Client::Surface> *surface,
@@ -145,6 +149,7 @@ void TilingEmergeTest::init()
     engine->setEmergeCenterGridWhenFits(false);
     engine->setEmergeAlwaysCenterSingleColumn(false);
     engine->setEmergeTabbedByDefault(false);
+    engine->setEmergeKeepWindowSize(true);
     // Compiled-in default is true; these tests opt out for deterministic parking.
     engine->setEmergeParkSideways(false);
     engine->setEmergePeek(false);
@@ -1041,6 +1046,111 @@ void TilingEmergeTest::testLoneVisibleNormalFills()
              qPrintable(QStringLiteral("w3 geometry %1").arg(geomStr(secondNormal))));
 }
 
+void TilingEmergeTest::testStraddlerKeepsWidthOnFocus()
+{
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindow(&m_surface, &m_shellSurface, &m_window);
+    createTiledWindow(&m_surface2, &m_shellSurface2, &m_window2);
+
+    // Centring the new second column scrolls the view so the first becomes a
+    // leading straddler; it keeps its full 960 px extent and runs off the edge.
+    verifyView(engine, 0.625, "centred second");
+    const QRectF first = m_window->moveResizeGeometry();
+    QVERIFY2(qAbs(first.x() + 800.0) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(qAbs(first.width() - 960.0) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(qAbs(first.x() + first.width() - 160.0) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+
+    // Cross-check the leaf: the tile keeps its true position and extent.
+    RootTile *root = m_tileManager->rootTile(m_desktop);
+    QVERIFY(root);
+    Tile *firstTile = root->tileForWindow(m_window);
+    QVERIFY(firstTile);
+    QVERIFY2(qAbs(firstTile->relativeGeometry().x() + 0.625) < 1e-6,
+             qPrintable(QStringLiteral("w1 tile x %1").arg(firstTile->relativeGeometry().x())));
+    QVERIFY2(qAbs(firstTile->relativeGeometry().width() - 0.75) < 1e-6,
+             qPrintable(QStringLiteral("w1 tile width %1").arg(firstTile->relativeGeometry().width())));
+
+    // Focusing the first centres it; the second becomes a trailing straddler
+    // and keeps its full width too.
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first");
+    const QRectF second = m_window2->moveResizeGeometry();
+    QVERIFY2(qAbs(second.x() - 1120.0) < 1.0,
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(second))));
+    QVERIFY2(qAbs(second.width() - 960.0) < 1.0,
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(second))));
+    QVERIFY2(second.x() + second.width() > 1280.0,
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(second))));
+}
+
+void TilingEmergeTest::testVerticalStraddlerKeepsHeight()
+{
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeAxis(2);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindow(&m_surface, &m_shellSurface, &m_window);
+    createTiledWindow(&m_surface2, &m_shellSurface2, &m_window2);
+
+    // On a vertical strip the previous window keeps its full 768 px height and
+    // hangs off the top edge instead of shrinking.
+    verifyView(engine, 0.625, "vertical centred second");
+    const QRectF first = m_window->moveResizeGeometry();
+    QVERIFY2(qAbs(first.y() + 640.0) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(qAbs(first.height() - 768.0) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(qAbs(first.y() + first.height() - 128.0) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+
+    RootTile *root = m_tileManager->rootTile(m_desktop);
+    QVERIFY(root);
+    Tile *firstTile = root->tileForWindow(m_window);
+    QVERIFY(firstTile);
+    QVERIFY2(qAbs(firstTile->relativeGeometry().y() + 0.625) < 1e-6,
+             qPrintable(QStringLiteral("w1 tile y %1").arg(firstTile->relativeGeometry().y())));
+    QVERIFY2(qAbs(firstTile->relativeGeometry().height() - 0.75) < 1e-6,
+             qPrintable(QStringLiteral("w1 tile height %1").arg(firstTile->relativeGeometry().height())));
+}
+
+void TilingEmergeTest::testKeepWindowSizeDisabledCrops()
+{
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeKeepWindowSize(false);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindow(&m_surface, &m_shellSurface, &m_window);
+    createTiledWindow(&m_surface2, &m_shellSurface2, &m_window2);
+
+    // With the setting off the leading straddler is cropped to the visible
+    // part at the output edge, like before the setting existed. The tile
+    // minimum (0.15 of the output) floors the 0.125 visible part.
+    verifyView(engine, 0.625, "centred second");
+    const QRectF first = m_window->moveResizeGeometry();
+    QVERIFY2(qAbs(first.x()) < 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(first.width() < 960.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(first.width() <= 192.0 + 1.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+    QVERIFY2(first.x() + first.width() <= 1280.0,
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
+}
+
 void TilingEmergeTest::testSecondOutputNoBleed()
 {
     Test::setOutputConfig({
@@ -1072,6 +1182,10 @@ void TilingEmergeTest::testSecondOutputNoBleed()
     controller->setLayout(LayoutEngine::LayoutKind::Emerge);
     m_tileManager = workspace()->tileManager(m_output);
     QVERIFY(m_tileManager);
+    if (RootTile *root = m_tileManager->rootTile(m_desktop)) {
+        root->setGapBetween(0);
+        root->setGapMargins(QMarginsF(0, 0, 0, 0));
+    }
 
     EmergeLayoutEngine *engine = emergeEngine();
     QVERIFY(engine);
@@ -1083,9 +1197,19 @@ void TilingEmergeTest::testSecondOutputNoBleed()
     createTiledWindow(&m_surface3, &m_shellSurface3, &m_window3);
 
     // Centring the first column produces a negative offset; the second column
-    // straddles the right edge and must be cropped, and the third is parked.
+    // straddles the right edge toward the second output, so only that overhang
+    // is cropped. The third is parked.
     engine->focusColumn(0);
     verifyView(engine, -0.25, "centred first");
+    QVERIFY2(rectNear(m_window2->moveResizeGeometry(), 960, 0, 320, 1024),
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(m_window2->moveResizeGeometry()))));
+
+    // Focusing the middle column puts the first over the left edge. No output
+    // sits on that side, so it keeps its true width off-screen.
+    engine->focusColumn(1);
+    verifyView(engine, 0.25, "centred middle");
+    QVERIFY2(rectNear(m_window->moveResizeGeometry(), -320, 0, 640, 1024),
+             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(m_window->moveResizeGeometry()))));
 
     for (Window *window : {m_window, m_window2, m_window3}) {
         QVERIFY2(!window->moveResizeGeometry().intersects(secondGeometry),
@@ -1142,6 +1266,64 @@ void TilingEmergeTest::testSideParkingFallsBackOnSecondOutput()
                  qPrintable(QStringLiteral("geometry %1 bleeds onto the second output")
                                 .arg(geomStr(window->moveResizeGeometry()))));
     }
+}
+
+void TilingEmergeTest::testSecondOutputDiagonalAllowsOverhang()
+{
+    Test::setOutputConfig({
+        Rect(0, 0, 1280, 1024),
+        Rect(1280, 1024, 1280, 1024),
+    });
+    QTRY_COMPARE(workspace()->outputs().size(), 2);
+    workspace()->setActiveOutput(QPoint(640, 512));
+
+    // The second output may move to its new position asynchronously; look it
+    // up fresh on every attempt in case the output objects are recreated.
+    const auto secondAtDiagonal = []() -> LogicalOutput * {
+        for (LogicalOutput *output : workspace()->outputs()) {
+            if (output->geometryF().x() >= 1280.0 && output->geometryF().y() >= 1024.0) {
+                return output;
+            }
+        }
+        return nullptr;
+    };
+    QTRY_VERIFY2(secondAtDiagonal(), "second output did not reach the diagonal position");
+    LogicalOutput *secondOutput = secondAtDiagonal();
+    QVERIFY(secondOutput);
+    const RectF secondGeometry = secondOutput->geometryF();
+
+    m_output = workspace()->activeOutput();
+    QVERIFY(m_output);
+    TilingController *controller = workspace()->tilingController();
+    QVERIFY(controller);
+    controller->setLayout(LayoutEngine::LayoutKind::Emerge);
+    m_tileManager = workspace()->tileManager(m_output);
+    QVERIFY(m_tileManager);
+    if (RootTile *root = m_tileManager->rootTile(m_desktop)) {
+        root->setGapBetween(0);
+        root->setGapMargins(QMarginsF(0, 0, 0, 0));
+    }
+
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindow(&m_surface, &m_shellSurface, &m_window);
+    createTiledWindow(&m_surface2, &m_shellSurface2, &m_window2);
+
+    // Focusing the first centres it and leaves the second with a trailing
+    // overhang past x=1280. The second output starts at y=1024, so the band
+    // does not overlap it vertically and the true width is kept.
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first");
+    const QRectF second = m_window2->moveResizeGeometry();
+    QVERIFY2(rectNear(second, 1120, 0, 960, 1024),
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(second))));
+    QVERIFY2(!second.intersects(secondGeometry),
+             qPrintable(QStringLiteral("w2 geometry %1 bleeds onto the second output")
+                            .arg(geomStr(second))));
 }
 
 } // namespace KWin

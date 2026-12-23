@@ -541,6 +541,18 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
     });
     f.push_back(Field{
         .group = "Tiling",
+        .key = "EmergeKeepWindowSize",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: keep partially visible windows full size",
+        .subtitle = "Let a partially visible window keep its full size and slide off the screen instead "
+                    "of shrinking to the visible part; when another monitor sits beside the output, the "
+                    "overhang on that side is cropped so it never draws there. Disabling shrinks "
+                    "partially visible windows to the visible part",
+        .pageGroup = "Emerge",
+        .fallback = Value{true},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
         .key = "EmergePresetColumnWidths",
         .control = ControlKind::Text,
         .title = "Emerge: column width presets",

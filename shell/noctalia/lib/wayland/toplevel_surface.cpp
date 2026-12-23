@@ -68,6 +68,8 @@ bool ToplevelSurface::initialize(wl_output* output, const ToplevelSurfaceConfig&
   m_lastToplevelHeight = 0;
   m_maximized = m_fullscreen = m_activated = false;
   m_pendingMaximized = m_pendingFullscreen = m_pendingActivated = false;
+  m_closed = false;
+  m_config = config;
 
   m_xdgSurface = xdg_wm_base_get_xdg_surface(m_connection.xdgWmBase(), m_surface);
   if (m_xdgSurface == nullptr) {
@@ -140,6 +142,8 @@ bool ToplevelSurface::initialize(wl_output* output, const ToplevelSurfaceConfig&
 void ToplevelSurface::setClosedCallback(std::function<void()> callback) { m_closedCallback = std::move(callback); }
 
 void ToplevelSurface::setMinSize(std::uint32_t minWidth, std::uint32_t minHeight) {
+  m_config.minWidth = minWidth;
+  m_config.minHeight = minHeight;
   if (m_toplevel != nullptr) {
     xdg_toplevel_set_min_size(m_toplevel, static_cast<std::int32_t>(minWidth), static_cast<std::int32_t>(minHeight));
   }
@@ -186,6 +190,7 @@ void ToplevelSurface::toggleFullscreen() {
 }
 
 void ToplevelSurface::setTitle(const std::string& title) {
+  m_config.title = title;
   if (m_toplevel != nullptr) {
     xdg_toplevel_set_title(m_toplevel, title.c_str());
   }
@@ -198,13 +203,58 @@ void ToplevelSurface::showWindowMenu(std::uint32_t serial, std::int32_t x, std::
 }
 
 void ToplevelSurface::close() {
-  if (!isRunning()) {
+  if (m_closed) {
     return;
   }
+  m_closed = true;
   setRunning(false);
   if (const auto callback = m_closedCallback) {
     callback();
   }
+}
+
+bool ToplevelSurface::remap() {
+  if (m_surface == nullptr || m_xdgSurface == nullptr || m_toplevel == nullptr || m_closed) {
+    return false;
+  }
+  if (isRunning()) {
+    return true;
+  }
+
+  if (needsConfigureOnRemap()) {
+    // The compositor resets the role when it sees the null buffer, and the configure
+    // that follows our initial commit is what re-enables rendering. Drain any configure
+    // sent before the unmap first so it cannot be mistaken for that one.
+    const auto alive = m_alive;
+    const int drained = wl_display_roundtrip(m_connection.display());
+    if (!*alive) {
+      return false;
+    }
+    if (drained < 0) {
+      kLog.warn("toplevel: remap drain failed");
+      return false;
+    }
+    setConfigured(false);
+  }
+  clearNeedsConfigureOnRemap();
+
+  setRunning(true);
+  // Restore the role properties the compositor reset with the unmap.
+  if (!m_config.title.empty()) {
+    xdg_toplevel_set_title(m_toplevel, m_config.title.c_str());
+  }
+  if (!m_config.appId.empty()) {
+    xdg_toplevel_set_app_id(m_toplevel, m_config.appId.c_str());
+  }
+  if (m_config.minWidth > 0 || m_config.minHeight > 0) {
+    xdg_toplevel_set_min_size(
+        m_toplevel, static_cast<std::int32_t>(m_config.minWidth), static_cast<std::int32_t>(m_config.minHeight)
+    );
+  }
+  wl_surface_commit(m_surface);
+  wl_display_flush(m_connection.display());
+  requestLayout();
+  return true;
 }
 
 void ToplevelSurface::setRoleLifecycleCallbacks(

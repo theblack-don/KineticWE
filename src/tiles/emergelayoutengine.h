@@ -244,6 +244,9 @@ public:
     void setEmergeAlwaysCenterSingleColumn(bool enabled);
     /// Open new columns in tabbed display mode.
     void setEmergeTabbedByDefault(bool enabled);
+    /// Keep a partially visible column at its true extent and let it slide off
+    /// the output, cropping only the overhang that would reach another output.
+    void setEmergeKeepWindowSize(bool enabled);
 
     /// Bottom peek band. When enabled, columns scrolled fully off the strip
     /// show a sliver of themselves in a band along the bottom of the work area
@@ -313,8 +316,9 @@ private:
     qreal outputMainPx() const;
     qreal outputCrossPx() const;
 
-    /// Place a tile: park it below every output when it is fully off-view,
-    /// clamp a straddler to the output edge, or lay it out normally.
+    /// Place a tile: park it below every output when it is fully off-view, lay
+    /// out a straddler at its true rect (cropping only an overhang that would
+    /// reach another output), or lay it out normally.
     void setTileRect(CustomTile *leaf, qreal mainPos, qreal crossPos, qreal mainExtent, qreal crossExtent,
                      int unionBottom);
     /// Move a tile to the region just below the union of all outputs, where no
@@ -335,6 +339,9 @@ private:
     bool outputHasMonitorBelow() const;
     /// Bottom edge (global) of the union of every output's geometry.
     int unionBottomPx() const;
+    /// True when a column's overhang beyond the work area on the given side
+    /// would overlap another output. The full cross axis is probed.
+    bool mainOverhangHitsOtherOutput(bool leading, qreal mainPos, qreal mainExtent) const;
     void ensureAxisShortcutRegistered();
     QPointer<QAction> m_wheelForwardAction;
 
@@ -385,6 +392,7 @@ private:
     bool m_centerGridWhenFits = false;
     bool m_alwaysCenterSingleColumn = false;
     bool m_tabbedByDefault = false;
+    bool m_keepWindowSize = true;
 
     // Drag-move bookkeeping. The source column/tile indices are captured at
     // drag start (like ColumnsLayoutEngine) so insertWindow() can locate the

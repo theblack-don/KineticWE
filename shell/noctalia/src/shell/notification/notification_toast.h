@@ -144,6 +144,7 @@ private:
   static bool inputAreaBelongsToCard(const Instance::CardState& card, const InputArea* area);
 
   void ensureSurfaces();
+  void hideSurfaces();
   void destroySurfaces();
   void prepareFrame(Instance& inst, bool needsUpdate, bool needsLayout);
   void buildScene(Instance& inst, uint32_t width, uint32_t height);
