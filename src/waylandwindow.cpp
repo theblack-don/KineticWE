@@ -264,7 +264,7 @@ void WaylandWindow::updateGeometry(const RectF &rect)
         // to an intermediate output.
         m_output = moveResizeOutput();
     } else {
-        m_output = workspace()->outputAt(rect.center());
+        m_output = tiledOutput() ? tiledOutput() : workspace()->outputAt(rect.center());
     }
     updateWindowRules(Rules::Position | Rules::Size);
 

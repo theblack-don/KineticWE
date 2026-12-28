@@ -288,6 +288,14 @@ private:
     void addWindowToLayout(Window *window, LogicalOutput *output, VirtualDesktop *desktop);
     void removeWindowFromLayouts(Window *window);
     void migrateWindow(Window *window, LogicalOutput *newOutput, VirtualDesktop *newDesktop);
+    /**
+     * Remember the output a window was tiled on before it is detached by
+     * minimize/maximize, so re-adding it returns to that output even when its
+     * geometry centres on a neighbour (a scrolling-layout straddler).
+     */
+    void rememberDetachedOutput(Window *window);
+    /** Take and validate the remembered output for @p window, or null. */
+    LogicalOutput *takeDetachedOutput(Window *window);
     LayoutEngine *activeLayoutEngine() const;
     LayoutEngine *layoutEngineForWindow(Window *window, LogicalOutput **output = nullptr, VirtualDesktop **desktop = nullptr) const;
     Window *activeTiledWindow() const;
@@ -487,6 +495,9 @@ private:
     // covering the output. Populated in addWindowToLayout(), consumed (and
     // cleared) in onWindowClassChanged(), and cleaned up in onWindowRemoved().
     QHash<Window *, RectF> m_preTileGeometry;
+
+    // Outputs remembered across minimize/maximize detach, keyed by window.
+    QHash<Window *, QPointer<LogicalOutput>> m_detachOutputs;
 
     // Last configured layout kind per "<output>:<desktop number>", as resolved
     // from kineticwe.kwe by reconcileLayoutKinds(). Reconfigure uses this to

@@ -3443,7 +3443,7 @@ void X11Window::moveResizeInternal(const RectF &rect, MoveResizeMode mode)
     m_clientGeometry = clientGeometry;
     m_bufferGeometry = bufferGeometry;
     m_bufferScale = bufferScale;
-    m_output = workspace()->outputAt(frameGeometry.center());
+    m_output = tiledOutput() ? tiledOutput() : workspace()->outputAt(frameGeometry.center());
 
     if (!areGeometryUpdatesBlocked()) {
         configure(Xcb::toXNative(m_bufferGeometry));
@@ -3870,7 +3870,7 @@ void X11Window::associate(XwaylandSurfaceV1Interface *shellSurface)
 
 void X11Window::checkOutput()
 {
-    setOutput(workspace()->outputAt(frameGeometry().center()));
+    setOutput(tiledOutput() ? tiledOutput() : workspace()->outputAt(frameGeometry().center()));
 }
 
 void X11Window::getWmOpaqueRegion()

@@ -8,6 +8,9 @@
 
 #include "core/output.h"
 #include "pointer_input.h"
+#include "scene/scene.h"
+#include "scene/windowitem.h"
+#include "scene/workspacescene.h"
 #include "tiles/customtile.h"
 #include "tiles/emergelayoutengine.h"
 #include "tiles/layoutengine.h"
@@ -73,6 +76,10 @@ private Q_SLOTS:
     void testSecondOutputNoBleed();
     void testSideParkingFallsBackOnSecondOutput();
     void testSecondOutputDiagonalAllowsOverhang();
+    void testStraddlerOutputIdentity();
+    void testStraddlerReaddsOnTiledOutput();
+    void testStraddlerSendToOutput();
+    void testConfinedWindowScanoutPredicate();
 
 private:
     void createTiledWindow(std::unique_ptr<KWayland::Client::Surface> *surface,
@@ -81,6 +88,9 @@ private:
     void createTiledWindowWithMinSize(std::unique_ptr<KWayland::Client::Surface> *surface,
                                       std::unique_ptr<Test::XdgToplevel> *shellSurface,
                                       Window **window, const QSize &minSize);
+    void createTiledWindowWithSize(std::unique_ptr<KWayland::Client::Surface> *surface,
+                                   std::unique_ptr<Test::XdgToplevel> *shellSurface,
+                                   Window **window, const QSize &size);
     void createTiledWindowWithAppId(std::unique_ptr<KWayland::Client::Surface> *surface,
                                     std::unique_ptr<Test::XdgToplevel> *shellSurface,
                                     Window **window, const QString &appId);
@@ -191,6 +201,21 @@ void TilingEmergeTest::createTiledWindow(std::unique_ptr<KWayland::Client::Surfa
     QTRY_VERIFY((*window)->tilingState().mode == TilingState::Mode::Tiled);
 }
 
+void TilingEmergeTest::createTiledWindowWithSize(std::unique_ptr<KWayland::Client::Surface> *surface,
+                                                 std::unique_ptr<Test::XdgToplevel> *shellSurface,
+                                                 Window **window, const QSize &size)
+{
+    *surface = Test::createSurface();
+    QVERIFY(*surface);
+    *shellSurface = Test::createXdgToplevelSurface(surface->get());
+    QVERIFY(*shellSurface);
+
+    *window = Test::renderAndWaitForShown(surface->get(), size, Qt::blue);
+    QVERIFY(*window);
+
+    QTRY_VERIFY((*window)->tilingState().mode == TilingState::Mode::Tiled);
+}
+
 void TilingEmergeTest::createTiledWindowWithMinSize(std::unique_ptr<KWayland::Client::Surface> *surface,
                                                     std::unique_ptr<Test::XdgToplevel> *shellSurface,
                                                     Window **window, const QSize &minSize)
@@ -239,6 +264,25 @@ static bool rectNear(const QRectF &got, qreal x, qreal y, qreal w, qreal h)
 static QString geomStr(const QRectF &g)
 {
     return QStringLiteral("(%1, %2, %3 x %4)").arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height());
+}
+
+// Helper: ack pending xdg configures until the window reaches the requested
+// maximize state. xdg-shell applies state asynchronously on ack, and tiling
+// may interleave extra configures, so we drain them in a bounded loop.
+static void ackUntilMaximize(Window *window, KWayland::Client::Surface *surface,
+                             Test::XdgToplevel *shellSurface, MaximizeMode target)
+{
+    QSignalSpy surfaceConfigureSpy(shellSurface->xdgSurface(), &Test::XdgSurface::configureRequested);
+    QSignalSpy toplevelConfigureSpy(shellSurface, &Test::XdgToplevel::configureRequested);
+    for (int i = 0; i < 20 && window->maximizeMode() != target; ++i) {
+        if (!surfaceConfigureSpy.wait(2000)) {
+            break;
+        }
+        shellSurface->xdgSurface()->ack_configure(surfaceConfigureSpy.last().at(0).value<quint32>());
+        const QSize sz = toplevelConfigureSpy.last().at(0).toSize();
+        Test::render(surface, sz.isValid() ? sz : QSize(400, 300), Qt::blue);
+        Test::flushWaylandConnection();
+    }
 }
 
 static void verifyView(EmergeLayoutEngine *engine, qreal expected, const char *context)
@@ -1309,6 +1353,331 @@ void TilingEmergeTest::testSecondOutputDiagonalAllowsOverhang()
     QVERIFY2(!second.intersects(secondGeometry),
              qPrintable(QStringLiteral("w2 geometry %1 bleeds onto the second output")
                             .arg(geomStr(second))));
+}
+
+void TilingEmergeTest::testStraddlerOutputIdentity()
+{
+    Test::setOutputConfig({
+        Rect(0, 0, 1280, 1024),
+        Rect(1280, 0, 1280, 1024),
+    });
+    QTRY_COMPARE(workspace()->outputs().size(), 2);
+    workspace()->setActiveOutput(QPoint(640, 512));
+
+    LogicalOutput *outputA = workspace()->activeOutput();
+    QVERIFY(outputA);
+    LogicalOutput *outputB = nullptr;
+    for (LogicalOutput *output : workspace()->outputs()) {
+        if (output->geometryF().x() >= 1280.0) {
+            outputB = output;
+            break;
+        }
+    }
+    QVERIFY(outputB);
+
+    m_output = outputA;
+    m_tileManager = workspace()->tileManager(m_output);
+    QVERIFY(m_tileManager);
+    TilingController *controller = workspace()->tilingController();
+    QVERIFY(controller);
+    controller->setLayout(LayoutEngine::LayoutKind::Emerge);
+    if (RootTile *root = m_tileManager->rootTile(m_desktop)) {
+        root->setGapBetween(0);
+        root->setGapMargins(QMarginsF(0, 0, 0, 0));
+    }
+
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    // Match the tile size so the client geometry follows synchronously, which
+    // makes the hit-test assertions below meaningful.
+    createTiledWindowWithSize(&m_surface, &m_shellSurface, &m_window, QSize(960, 1024));
+    createTiledWindowWithSize(&m_surface2, &m_shellSurface2, &m_window2, QSize(960, 1024));
+
+    // Focusing the first column leaves the second straddling the seam: its
+    // tile belongs to output A while its centre lies on output B.
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first");
+    const RectF straddle = m_window2->moveResizeGeometry();
+    QVERIFY2(rectNear(straddle, 1120, 0, 960, 1024),
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(straddle))));
+    QVERIFY2(outputB->geometryF().contains(straddle.center()),
+             qPrintable(QStringLiteral("w2 centre %1,%2 not on output B").arg(straddle.center().x()).arg(straddle.center().y())));
+
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->output(), outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+    QVERIFY(m_window2->isOnOutput(outputA));
+    QVERIFY(!m_window2->isOnOutput(outputB));
+
+    // Input inside output A hits the window; input over the overhang on B misses.
+    QVERIFY2(m_window2->hitTest(QPointF(1200, 100)),
+             "straddler should hit-test inside its own output");
+    QVERIFY2(!m_window2->hitTest(QPointF(1300, 100)),
+             "straddler should not hit-test over the neighbouring output");
+
+    // Maximizing uses output A's area even though the window centre is on B.
+    m_window2->setMaximize(true, true);
+    QCOMPARE(m_window2->requestedMaximizeMode(), MaximizeFull);
+    ackUntilMaximize(m_window2, m_surface2.get(), m_shellSurface2.get(), MaximizeFull);
+    QCOMPARE(m_window2->maximizeMode(), MaximizeFull);
+    const RectF maximized = m_window2->moveResizeGeometry();
+    const RectF areaA = workspace()->clientArea(MaximizeArea, outputA);
+    QVERIFY2(rectNear(maximized, areaA.x(), areaA.y(), areaA.width(), areaA.height()),
+             qPrintable(QStringLiteral("maximized geometry %1, want A area %2")
+                            .arg(geomStr(maximized), geomStr(areaA))));
+    m_window2->setMaximize(false, false);
+    QCOMPARE(m_window2->requestedMaximizeMode(), MaximizeRestore);
+    ackUntilMaximize(m_window2, m_surface2.get(), m_shellSurface2.get(), MaximizeRestore);
+    QCOMPARE(m_window2->maximizeMode(), MaximizeRestore);
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->output(), outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+
+    // Activating the straddler keeps the active output on its tiled output.
+    workspace()->activateWindow(m_window);
+    workspace()->setActiveOutput(outputB);
+    QCOMPARE(workspace()->activeOutput(), outputB);
+    workspace()->activateWindow(m_window2);
+    QTRY_COMPARE(workspace()->activeOutput(), outputA);
+}
+
+void TilingEmergeTest::testStraddlerReaddsOnTiledOutput()
+{
+    Test::setOutputConfig({
+        Rect(0, 0, 1280, 1024),
+        Rect(1280, 0, 1280, 1024),
+    });
+    QTRY_COMPARE(workspace()->outputs().size(), 2);
+    workspace()->setActiveOutput(QPoint(640, 512));
+
+    LogicalOutput *outputA = workspace()->activeOutput();
+    QVERIFY(outputA);
+    LogicalOutput *outputB = nullptr;
+    for (LogicalOutput *output : workspace()->outputs()) {
+        if (output->geometryF().x() >= 1280.0) {
+            outputB = output;
+            break;
+        }
+    }
+    QVERIFY(outputB);
+
+    m_output = outputA;
+    m_tileManager = workspace()->tileManager(m_output);
+    QVERIFY(m_tileManager);
+    TilingController *controller = workspace()->tilingController();
+    QVERIFY(controller);
+    controller->setLayout(LayoutEngine::LayoutKind::Emerge);
+    if (RootTile *root = m_tileManager->rootTile(m_desktop)) {
+        root->setGapBetween(0);
+        root->setGapMargins(QMarginsF(0, 0, 0, 0));
+    }
+
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindowWithSize(&m_surface, &m_shellSurface, &m_window, QSize(960, 1024));
+    createTiledWindowWithSize(&m_surface2, &m_shellSurface2, &m_window2, QSize(960, 1024));
+
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first");
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->output(), outputA);
+    QVERIFY(m_window2->moveResizeGeometry().intersects(outputB->geometryF()));
+
+    // Minimize detaches the straddler; unminimize must re-add it to output A,
+    // not to the output its geometry centre rests on.
+    m_window2->setMinimized(true);
+    QVERIFY(m_window2->isMinimized());
+    QTRY_VERIFY(!engine->windows().contains(m_window2));
+    m_window2->setMinimized(false);
+    QVERIFY(!m_window2->isMinimized());
+    QTRY_VERIFY(engine->windows().contains(m_window2));
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->output(), outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+
+    // Re-establish the straddle for the maximize/unmaximize round-trip.
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first again");
+    QVERIFY(m_window2->moveResizeGeometry().intersects(outputB->geometryF()));
+
+    m_window2->setMaximize(true, true);
+    QCOMPARE(m_window2->requestedMaximizeMode(), MaximizeFull);
+    ackUntilMaximize(m_window2, m_surface2.get(), m_shellSurface2.get(), MaximizeFull);
+    QCOMPARE(m_window2->maximizeMode(), MaximizeFull);
+    QTRY_VERIFY(!engine->windows().contains(m_window2));
+
+    m_window2->setMaximize(false, false);
+    QCOMPARE(m_window2->requestedMaximizeMode(), MaximizeRestore);
+    ackUntilMaximize(m_window2, m_surface2.get(), m_shellSurface2.get(), MaximizeRestore);
+    QCOMPARE(m_window2->maximizeMode(), MaximizeRestore);
+    QTRY_VERIFY(engine->windows().contains(m_window2));
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->output(), outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+}
+
+void TilingEmergeTest::testStraddlerSendToOutput()
+{
+    Test::setOutputConfig({
+        Rect(0, 0, 1280, 1024),
+        Rect(1280, 0, 1280, 1024),
+    });
+    QTRY_COMPARE(workspace()->outputs().size(), 2);
+    workspace()->setActiveOutput(QPoint(640, 512));
+
+    LogicalOutput *outputA = workspace()->activeOutput();
+    QVERIFY(outputA);
+    LogicalOutput *outputB = nullptr;
+    for (LogicalOutput *output : workspace()->outputs()) {
+        if (output->geometryF().x() >= 1280.0) {
+            outputB = output;
+            break;
+        }
+    }
+    QVERIFY(outputB);
+
+    m_output = outputA;
+    m_tileManager = workspace()->tileManager(m_output);
+    QVERIFY(m_tileManager);
+    TilingController *controller = workspace()->tilingController();
+    QVERIFY(controller);
+    controller->setLayout(LayoutEngine::LayoutKind::Emerge);
+    if (RootTile *root = m_tileManager->rootTile(m_desktop)) {
+        root->setGapBetween(0);
+        root->setGapMargins(QMarginsF(0, 0, 0, 0));
+    }
+
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindowWithSize(&m_surface, &m_shellSurface, &m_window, QSize(960, 1024));
+    createTiledWindowWithSize(&m_surface2, &m_shellSurface2, &m_window2, QSize(960, 1024));
+
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first");
+    const RectF original = m_window2->moveResizeGeometry();
+    QVERIFY2(rectNear(original, 1120, 0, 960, 1024),
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(original))));
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+
+    // Sending to the output that already owns the tile is a true no-op; with
+    // centre-based identity this used to compare against B and move the window.
+    m_window2->sendToOutput(outputA);
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QCOMPARE(m_window2->output(), outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+    QVERIFY2(rectNear(m_window2->moveResizeGeometry(), 1120, 0, 960, 1024),
+             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(m_window2->moveResizeGeometry()))));
+    QVERIFY(engine->windows().contains(m_window2));
+
+    // Sending to B now moves the window and forgets the tile on A.
+    m_window2->sendToOutput(outputB);
+    QVERIFY2(m_window2->output() == outputB,
+             qPrintable(QStringLiteral("output %1 is not output B").arg(m_window2->output() ? m_window2->output()->name() : QStringLiteral("<null>"))));
+    QCOMPARE(m_window2->moveResizeOutput(), outputB);
+    QVERIFY(m_window2->moveResizeGeometry().intersects(outputB->geometryF()));
+    QVERIFY2(!engine->windows().contains(m_window2),
+             "old output's engine should have forgotten the moved window");
+
+    // Sending back to A lands on A again.
+    m_window2->sendToOutput(outputA);
+    QCOMPARE(m_window2->moveResizeOutput(), outputA);
+    QVERIFY(m_window2->moveResizeGeometry().intersects(outputA->geometryF()));
+}
+
+void TilingEmergeTest::testConfinedWindowScanoutPredicate()
+{
+    Test::setOutputConfig({
+        Rect(0, 0, 1280, 1024),
+        Rect(1280, 0, 1280, 1024),
+    });
+    QTRY_COMPARE(workspace()->outputs().size(), 2);
+    workspace()->setActiveOutput(QPoint(640, 512));
+
+    LogicalOutput *outputA = workspace()->activeOutput();
+    QVERIFY(outputA);
+    LogicalOutput *outputB = nullptr;
+    for (LogicalOutput *output : workspace()->outputs()) {
+        if (output->geometryF().x() >= 1280.0) {
+            outputB = output;
+            break;
+        }
+    }
+    QVERIFY(outputB);
+
+    m_output = outputA;
+    m_tileManager = workspace()->tileManager(m_output);
+    QVERIFY(m_tileManager);
+    TilingController *controller = workspace()->tilingController();
+    QVERIFY(controller);
+    controller->setLayout(LayoutEngine::LayoutKind::Emerge);
+    if (RootTile *root = m_tileManager->rootTile(m_desktop)) {
+        root->setGapBetween(0);
+        root->setGapMargins(QMarginsF(0, 0, 0, 0));
+    }
+
+    EmergeLayoutEngine *engine = emergeEngine();
+    QVERIFY(engine);
+    engine->setEmergeColumnPolicy(1);
+    engine->setEmergeScrollMode(1);
+    engine->setEmergeDefaultColumnWidth(0.75);
+
+    createTiledWindow(&m_surface, &m_shellSurface, &m_window);
+    createTiledWindow(&m_surface2, &m_shellSurface2, &m_window2);
+    engine->focusColumn(0);
+    verifyView(engine, -0.125, "centred first");
+    QCOMPARE(m_window2->tiledOutput(), outputA);
+    QVERIFY(m_window2->moveResizeGeometry().intersects(outputB->geometryF()));
+
+    // Use the primary full-output views when the compositor provides them, and
+    // fall back to explicit full-output SceneViews for the same outputs.
+    const auto viewForOutput = [](LogicalOutput *output) -> SceneView * {
+        const QList<RenderView *> views = kwinApp()->scene()->views();
+        for (RenderView *view : views) {
+            auto *sceneView = qobject_cast<SceneView *>(view);
+            if (sceneView && sceneView->logicalOutput() == output && sceneView->confinementOutput() == output) {
+                return sceneView;
+            }
+        }
+        return nullptr;
+    };
+    SceneView *viewA = viewForOutput(outputA);
+    SceneView *viewB = viewForOutput(outputB);
+    std::unique_ptr<SceneView> fallbackA;
+    std::unique_ptr<SceneView> fallbackB;
+    if (!viewA) {
+        fallbackA = std::make_unique<SceneView>(kwinApp()->scene(), outputA, nullptr, nullptr);
+        fallbackA->setViewport(outputA->geometryF());
+        viewA = fallbackA.get();
+    }
+    if (!viewB) {
+        fallbackB = std::make_unique<SceneView>(kwinApp()->scene(), outputB, nullptr, nullptr);
+        fallbackB->setViewport(outputB->geometryF());
+        viewB = fallbackB.get();
+    }
+    QVERIFY(viewA);
+    QVERIFY(viewB);
+    QCOMPARE(viewA->confinementOutput(), outputA);
+    QCOMPARE(viewB->confinementOutput(), outputB);
+
+    WindowItem *item = m_window2->windowItem();
+    QVERIFY(item);
+    QVERIFY2(!WorkspaceScene::isConfinedAway(viewA, item),
+             "window rendered on its own output must not be confined away");
+    QVERIFY2(WorkspaceScene::isConfinedAway(viewB, item),
+             "window confined to output A must be confined away on output B's view");
 }
 
 } // namespace KWin
