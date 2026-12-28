@@ -28,8 +28,8 @@ namespace KWin
 
 WindowItem::WindowItem(Window *window, Item *parent)
     : Item(parent)
-    , m_windowContainer(std::make_unique<Item>(this))
     , m_window(window)
+    , m_windowContainer(std::make_unique<Item>(this))
 {
     connect(window, &Window::decorationChanged, this, &WindowItem::updateDecorationItem);
     updateDecorationItem();

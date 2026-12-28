@@ -125,6 +125,12 @@ public:
   void requestRedraw();
   void requestFrameTick();
   void renderNow();
+  // Detaches the buffer and stops the frame loop while keeping the wl_surface (and its
+  // role) alive, so the next remap reuses the same address instead of creating a new one.
+  void unmap();
+  // Re-arms a surface hidden by unmap(). Roles with a remap handshake (xdg-toplevel)
+  // override this; the base implementation is enough for layer surfaces.
+  virtual bool remap();
   /// Discards an in-flight Wayland frame callback without losing queued work
   /// or the tick intent attached to that callback.
   void discardPendingFrameCallback();
@@ -165,6 +171,10 @@ protected:
   void traceRegionEvent(std::string_view event, const std::vector<InputRect>& rects) const;
   void initializeSurfaceScaleProtocol();
   void applySurfaceScaleState();
+  // Sets the viewport source crop for the buffer the next swap attaches; call right before that swap.
+  void applyViewportSource(std::uint32_t bufferWidth, std::uint32_t bufferHeight);
+  // Clears any pending viewport source crop (e.g. after a failed swap) so a later commit stays in bounds.
+  void clearViewportSource();
   // Seed the surface-local configured scale (/120 numerator) from a known output
   // before first sizing, so explicit-output roles measure at the right scale.
   void setConfiguredScaleNumerator(std::uint32_t numerator) noexcept;
@@ -174,7 +184,12 @@ protected:
 
   // Lets a role opt out of holding its first frame for pending image decodes (the lock screen must map at once).
   void setHoldFirstFrameForPendingContent(bool hold) noexcept { m_holdFirstFrameForPendingContent = hold; }
+  // Set by unmap() when the null buffer will make the compositor reset the role, so the
+  // next remap must wait for a fresh configure.
+  bool needsConfigureOnRemap() const noexcept { return m_remapNeedsConfigure; }
+  void clearNeedsConfigureOnRemap() noexcept { m_remapNeedsConfigure = false; }
   void setRunning(bool running) noexcept { m_running = running; }
+  void setConfigured(bool configured) noexcept { m_configured = configured; }
   void setBufferScale(std::int32_t bufferScale) noexcept { m_bufferScale = bufferScale; }
 
   WaylandConnection& m_connection;
@@ -196,6 +211,7 @@ private:
   bool ensureRenderTargetReady();
   bool holdFirstFrameForPendingContent();
   void resizeRenderTarget();
+  std::uint32_t effectiveScaleNumerator() const noexcept;
 
   RenderContext* m_renderContext = nullptr;
   RenderTarget m_renderTarget;
@@ -216,8 +232,13 @@ private:
   Timer m_pendingContentTimer;
   bool m_holdFirstFrameForPendingContent = true;
   bool m_firstFrameRendered = false;
+  bool m_bufferAttached = false;
+  bool m_remapNeedsConfigure = false;
   wl_callback* m_frameCallback = nullptr;
   wp_viewport* m_viewport = nullptr;
+  // Last wl_fixed_t source size sent on m_viewport; 0 = unset.
+  std::int32_t m_viewportSourceWidth = 0;
+  std::int32_t m_viewportSourceHeight = 0;
   wp_fractional_scale_v1* m_fractionalScale = nullptr;
   std::optional<std::chrono::steady_clock::time_point> m_lastFrameAt;
   bool m_updateRequested = false;

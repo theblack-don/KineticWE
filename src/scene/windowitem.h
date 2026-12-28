@@ -71,6 +71,13 @@ protected:
     explicit WindowItem(Window *window, Item *parent = nullptr);
     void updateSurfaceItem(std::unique_ptr<SurfaceItem> &&surfaceItem);
 
+private:
+    // Must be declared (and so initialised) before any member that creates
+    // child items: their construction schedules repaints, which reach
+    // window() through confinedOutput().
+    Window *m_window;
+
+protected:
     const std::unique_ptr<Item> m_windowContainer;
 
 private Q_SLOTS:
@@ -90,7 +97,6 @@ private:
     void markDamaged();
     void freeze();
 
-    Window *m_window;
     std::unique_ptr<SurfaceItem> m_surfaceItem;
     std::unique_ptr<DecorationItem> m_decorationItem;
     std::unique_ptr<ShadowItem> m_shadowItem;

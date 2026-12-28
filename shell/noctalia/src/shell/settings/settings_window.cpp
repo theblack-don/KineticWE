@@ -440,6 +440,24 @@ void SettingsWindow::open(std::string context) {
   }
   m_output = output;
 
+  if (m_surface != nullptr) {
+    if (m_surface->remap()) {
+      m_rebuildRequested = true;
+      m_pointerInside = false;
+      m_lastSceneWidth = 0;
+      m_lastSceneHeight = 0;
+      const auto refocus = [this] {
+        if (m_platform != nullptr && m_wayland != nullptr && m_surface != nullptr) {
+          focusExistingSettingsWindow(*m_platform, *m_wayland, m_surface->wlSurface());
+        }
+      };
+      refocus();
+      DeferredCall::callLater(refocus);
+      return;
+    }
+    m_surface.reset();
+  }
+
   m_surface = std::make_unique<ToplevelSurface>(*m_wayland);
   m_surface->setRenderContext(m_renderContext);
   m_surface->renderTarget().setTextScale(m_textScale);
@@ -556,7 +574,7 @@ void SettingsWindow::close() {
   if (!isOpen()) {
     return;
   }
-  destroyWindow();
+  hideWindow();
 }
 
 void SettingsWindow::closeForWidgetEditor() {
@@ -581,6 +599,20 @@ void SettingsWindow::dismissOpenSelectDropdown() {
 }
 
 void SettingsWindow::destroyWindow() {
+  resetWindowState();
+  m_surface.reset();
+}
+
+void SettingsWindow::hideWindow() {
+  resetWindowState();
+  // Keep the wl_surface/role alive across close/open so a new surface is not created
+  // (and Mesa/kopper keeps its cached VkSurface for this address).
+  if (m_surface != nullptr) {
+    m_surface->unmap();
+  }
+}
+
+void SettingsWindow::resetWindowState() {
   m_modalHost.closeAll();
   m_configExportDialogModal.reset();
   m_editorSheetModal.reset();
@@ -618,7 +650,8 @@ void SettingsWindow::destroyWindow() {
     m_selectPopup->closeSelectDropdown();
   }
   m_sceneRoot.reset();
-  m_surface.reset();
+  // The surface can outlive this scene across a hide; no stale animation callback may tick.
+  m_animations.cancelAll();
   m_pointerInside = false;
   m_output = nullptr;
   m_minWidthHint = 0;

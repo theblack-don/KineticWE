@@ -145,6 +145,10 @@ private:
   static const std::vector<std::string>& colorSourceInactiveLabels();
   static const std::vector<std::string>& emergeAxisValues();
   static const std::vector<std::string>& emergeAxisLabels();
+  static const std::vector<std::string>& emergeColumnPolicyValues();
+  static const std::vector<std::string>& emergeColumnPolicyLabels();
+  static const std::vector<std::string>& emergeScrollModeValues();
+  static const std::vector<std::string>& emergeScrollModeLabels();
   [[nodiscard]] static Value defaultValue(const Field& field);
   [[nodiscard]] static std::string keyPath(const Field& field);
   [[nodiscard]] static const Field* findField(std::string_view keyPath);

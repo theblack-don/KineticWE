@@ -63,6 +63,20 @@ enum class EmergeColumnDisplay {
     Tabbed, ///< only the active tile is shown
 };
 
+/** Which column-width rules a strip follows. */
+enum class ColumnPolicy {
+    Emerge = 0, ///< balanced widths that keep the strip at least a viewport wide
+    Kweri = 1,  ///< every column keeps the configured default width
+};
+
+/** How focusing a column scrolls the strip. */
+enum class ScrollMode {
+    Lazy = 0,       ///< scroll only as far as needed to reveal the column
+    Centered = 1,   ///< always centre the focused column
+    Grouped = 2,    ///< centre the focused column plus as many neighbours as fit
+    OnOverflow = 3, ///< lazy until the focused column and its source no longer both fit
+};
+
 struct EmergeColumnWidth
 {
     EmergeWidthKind kind = EmergeWidthKind::Proportion;
@@ -80,6 +94,10 @@ struct EmergeColumnWidth
     /// True while an app width rule still owns this width. Any manual width
     /// change clears it, so later config edits no longer live-apply.
     bool ruleOwned = false;
+    /// Locked 100% app-rule column: always a full viewport, never resized or
+    /// peeked, and the view snaps to one side of it. Cleared when the rule is
+    /// removed or lowered below 100%.
+    bool fullWidth = false;
 };
 
 struct EmergeWindowHeight
@@ -100,6 +118,9 @@ struct EmergeTile
 /** One column: a stack of tiles across the strip. */
 struct EmergeColumn
 {
+    /// Identity that survives reordering/insertion, used by the return-to-open
+    /// bookkeeping. 0 means "unassigned".
+    quint64 id = 0;
     QList<EmergeTile> tiles;
     int activeTileIdx = 0;
     /// The column's width. It only changes when the user cycles/resizes the
@@ -172,6 +193,7 @@ public:
     void moveColumnLeft() override;
     void moveColumnRight() override;
     void switchPresetColumnWidth() override;
+    void centerColumn() override;
 
     /// Scroll the strip to the column holding @p window, if it is a strip
     /// tile. Called by TilingController when compositor focus changes, so the
@@ -208,6 +230,21 @@ public:
     /** 0 = auto (from output aspect), 1 = horizontal, 2 = vertical. */
     void setEmergeAxis(int axis);
 
+    /// Column-width policy: 0 = Emerge (balanced widths), 1 = Kweri (every
+    /// column keeps its own width). Out-of-range values are clamped.
+    void setEmergeColumnPolicy(int policy);
+    /// Focus-scroll policy: 0 Lazy, 1 Centered, 2 Grouped, 3 OnOverflow.
+    void setEmergeScrollMode(int mode);
+    /// Width a new Kweri column opens at, as a fraction of the viewport.
+    void setEmergeDefaultColumnWidth(qreal fraction);
+    /// Let a lone, untouched Kweri column fill the viewport.
+    void setEmergeMaximizeSingleColumn(bool enabled);
+    /// Centre a strip narrower than the viewport instead of pinning it left.
+    void setEmergeCenterGridWhenFits(bool enabled);
+    /// Centre a lone column regardless of the scroll mode.
+    void setEmergeAlwaysCenterSingleColumn(bool enabled);
+    /// Open new columns in tabbed display mode.
+    void setEmergeTabbedByDefault(bool enabled);
     /// Bottom peek band. When enabled, columns scrolled fully off the strip
     /// show a sliver of themselves in a band along the bottom of the work area
     /// instead of being parked out of sight. Suppressed automatically when
@@ -215,28 +252,70 @@ public:
     void setEmergePeek(bool enabled);
     /// Height of the peek band in pixels (0 disables peeking).
     void setEmergePeekHeightPx(int heightPx);
+    /// Park fully off-view columns just beyond the strip's leading/trailing
+    /// edge (Kiri-like sideways slide) instead of below every output. Any
+    /// column whose swept parking region touches another output falls back to
+    /// the below-union park.
+    void setEmergeParkSideways(bool enabled);
+    /// When sideways parking is on, show the part of the parked column that
+    /// fits in the outer gap/strut instead of hiding it fully. No effect when
+    /// sideways parking is off.
+    void setEmergeSidePeek(bool enabled);
 
 private:
     // Strip geometry (all in relative [0,1] units of the client area).
     qreal resolveColumnExtentRel(const EmergeColumn &col) const;
     qreal resolveColumnExtentRel(const EmergeColumnWidth &width) const;
     void resolveCrossExtents(const EmergeColumn &col, QList<qreal> &out) const;
+    /// Kiri's minimum-size aware cross distribution; shared by both policies.
+    void resolveCrossExtentsKweri(const EmergeColumn &col, QList<qreal> &out) const;
     qreal columnStripPos(int index) const;
     qreal stripExtent() const;
     qreal viewOffset() const;
+    bool isKweriPolicy() const;
+    /// Minimum/maximum main-axis extent the column's windows allow, relative to
+    /// the output's main-axis span.
+    qreal columnMinExtentRel(const EmergeColumn &col) const;
+    qreal columnMaxExtentRel(const EmergeColumn &col) const;
+    /// Clamp an explicit width to the active policy's bounds for the column.
+    qreal clampColumnExtent(int columnIndex, qreal extent) const;
+    /// Gap between adjacent columns in relative main units.
+    qreal mainGapRel() const;
+    /// Pixels windowGeometry() trims from a column's main extent at its
+    /// position: the outer margins for a sole column, otherwise a full gap.
+    qreal mainAxisTrimPx() const;
+
+    // View scrolling (offsets in relative main units).
+    qreal clampViewOffset(qreal offset) const;
+    qreal lazyOffsetFor(int targetIdx, int prevIdx, qreal oldViewOffset) const;
+    qreal centeredOffsetFor(int targetIdx) const;
+    qreal groupedOffsetFor(int targetIdx) const;
+    qreal onOverflowOffsetFor(int targetIdx, int prevIdx, qreal oldViewOffset) const;
+    qreal scrollerOffsetFor(int targetIdx, int prevIdx, qreal oldViewOffset) const;
+    /// Grow [first, last] around @p targetIdx with the neighbours that fit.
+    void expandGroup(int targetIdx, int &first, int &last) const;
+    /// View offset that keeps the column visible, snapping only if it left the view.
+    qreal fitColumnInView(int index) const;
+    /// Whether a width change should leave the view offset where it is.
+    bool keepsViewOffset() const;
+    /// Re-anchor after a width change according to the scroll mode.
+    void updateViewForWidthChange(int columnIndex, qreal oldViewOffset);
     qreal clampedAnchorFor(int columnIndex, qreal anchor) const;
-    qreal focusAnchorFor(int targetIdx, int prevIdx, qreal oldViewOffset) const;
     void setActiveColumn(int newIndex);
     void focusAdjacentColumn(int delta);
     void stepWheelFocus(int delta);
+    int indexOfColumnId(quint64 id) const;
+    /// Activate a just-opened column and remember where to return on close.
+    void openColumnAt(int index, int previousIdx, qreal oldViewOffset);
 
     RectF makeRect(qreal mainPos, qreal crossPos, qreal mainExtent, qreal crossExtent) const;
     Qt::Orientation effectiveAxis() const;
     qreal outputMainPx() const;
     qreal outputCrossPx() const;
 
-    /// Place a tile: park it below every output when it is fully off-view,
-    /// clamp a straddler to the output edge, or lay it out normally.
+    /// Place a tile: park it below every output when it is fully off-view, lay
+    /// out a straddler at its true rect (confinement is enforced by
+    /// Window::tiledOutput), or lay it out normally.
     void setTileRect(CustomTile *leaf, qreal mainPos, qreal crossPos, qreal mainExtent, qreal crossExtent,
                      int unionBottom);
     /// Move a tile to the region just below the union of all outputs, where no
@@ -246,6 +325,12 @@ private:
     /// a slot @p mainExtent wide. The column keeps its full cross layout but is
     /// shifted down so only its top @p peekFrac sits inside the work area.
     void peekColumn(int columnIndex, qreal mainPos, qreal mainExtent, qreal peekFrac, int unionBottom);
+    /// True when the region swept from the viewport edge to the parked column
+    /// (the parked rect included) does not touch any other output.
+    bool sideParkIsClear(Qt::Edge side, qreal parkMainPos, qreal mainExtent) const;
+    /// Park a fully off-view column just beyond @p parkMainPos, keeping the
+    /// column's cross layout so it slides in from the side on the next focus.
+    void parkColumnSideways(int columnIndex, qreal parkMainPos, qreal mainExtent, qreal crossScale);
     /// True when another output overlaps this one's horizontal span and starts
     /// at or below its bottom edge, so a peek would be drawn onto that monitor.
     bool outputHasMonitorBelow() const;
@@ -268,11 +353,20 @@ private:
     QPointer<RootTile> m_root;
     QList<EmergeColumn> m_columns;
     int m_activeColumnIdx = -1;
+    quint64 m_nextColumnId = 1;
 
     /// Active column's leading edge within the viewport (relative main units).
     /// Stored active-relative so an insert/remove before the focus does not
     /// move the focused column. The view offset is derived from it.
     qreal m_viewAnchor = 0.0;
+
+    /// Where closing the active column should return: the column opened to the
+    /// left of it, and the view offset from before it opened.
+    struct
+    {
+        quint64 columnId = 0;
+        qreal viewOffset = 0.0;
+    } m_returnTo;
 
     Qt::Orientation m_axis = Qt::Horizontal;
 
@@ -283,6 +377,15 @@ private:
     int m_axisSetting = 0; // 0 auto, 1 horizontal, 2 vertical
     bool m_peekEnabled = false;
     int m_peekHeightPx = 48;
+    bool m_parkSideways = true;
+    bool m_sidePeek = true;
+    ColumnPolicy m_columnPolicy = ColumnPolicy::Kweri;
+    ScrollMode m_scrollMode = ScrollMode::Lazy;
+    qreal m_defaultColumnExtent = 0.5;
+    bool m_maximizeSingleColumn = false;
+    bool m_centerGridWhenFits = false;
+    bool m_alwaysCenterSingleColumn = false;
+    bool m_tabbedByDefault = false;
 
     // Drag-move bookkeeping. The source column/tile indices are captured at
     // drag start (like ColumnsLayoutEngine) so insertWindow() can locate the

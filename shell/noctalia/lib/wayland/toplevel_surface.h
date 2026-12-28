@@ -31,6 +31,9 @@ public:
   using Surface::initialize;
   bool initialize() override { return false; }
   bool initialize(wl_output* output, const ToplevelSurfaceConfig& config);
+  // Re-maps a toplevel hidden by unmap(): performs the initial commit required after
+  // unmapping and holds rendering until the configure that follows it.
+  bool remap() override;
 
   void setClosedCallback(std::function<void()> callback);
   void setMinSize(std::uint32_t minWidth, std::uint32_t minHeight);
@@ -54,6 +57,7 @@ public:
   bool maximized() const noexcept { return m_maximized; }
   bool fullscreen() const noexcept { return m_fullscreen; }
   bool activated() const noexcept { return m_activated; }
+  bool suspended() const noexcept { return m_suspended; }
 
   xdg_surface* xdgSurface() const noexcept { return m_xdgSurface; }
 
@@ -83,6 +87,10 @@ private:
   std::uint32_t m_pendingHeight = 0;
   std::int32_t m_lastToplevelWidth = 0;
   std::int32_t m_lastToplevelHeight = 0;
-  bool m_maximized = false, m_fullscreen = false, m_activated = false;
-  bool m_pendingMaximized = false, m_pendingFullscreen = false, m_pendingActivated = false;
+  bool m_maximized = false, m_fullscreen = false, m_activated = false, m_suspended = false;
+  bool m_pendingMaximized = false, m_pendingFullscreen = false, m_pendingActivated = false, m_pendingSuspended = false;
+  // A closed role must not be reused; unmap leaves it alive for a remap instead.
+  bool m_closed = false;
+  // Restored on remap: the compositor resets the toplevel role when it sees the null buffer.
+  ToplevelSurfaceConfig m_config;
 };

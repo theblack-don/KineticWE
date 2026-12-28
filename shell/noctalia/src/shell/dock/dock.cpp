@@ -59,7 +59,7 @@ namespace {
   dockLaunchOptions(const CompositorPlatform& platform, const ConfigService& config, const DesktopEntry& entry = {}) {
     std::string token;
     if (platform.hasXdgActivation()) {
-      // No layer-shell surface — binding it can misplace first launches on Hyprland.
+      // No layer-shell surface: binding it can misplace first launches on Hyprland.
       token = platform.requestActivationToken(nullptr);
     }
     return desktop_entry_launch::LaunchOptions{
@@ -252,6 +252,11 @@ bool Dock::initialize(CompositorPlatform& platform, ConfigService* config, Rende
   m_config->addReloadCallback(
       [this] {
         const auto& newCfg = m_config->config().dock;
+        const auto newIconSource = m_config->config().shell.appIconSource;
+        if (newIconSource != m_lastAppIconSource) {
+          m_lastAppIconSource = newIconSource;
+          onIconThemeChanged();
+        }
         const auto& newShadow = m_config->config().shell.shadow;
         const auto newBarLayerStack = barLayerStackSignature(m_config->config());
         if (newCfg == m_lastDockConfig && newShadow == m_lastShadow && newBarLayerStack == m_lastBarLayerStack) {
@@ -278,6 +283,7 @@ bool Dock::initialize(CompositorPlatform& platform, ConfigService* config, Rende
   });
 
   m_lastDockConfig = cfg;
+  m_lastAppIconSource = m_config->config().shell.appIconSource;
   m_lastShadow = m_config->config().shell.shadow;
   m_lastBarLayerStack = barLayerStackSignature(m_config->config());
 
@@ -434,14 +440,6 @@ void Dock::refresh() {
   tryFulfillPendingLaunchFocus();
 }
 
-void Dock::toggleVisibility() {
-  if (m_instances.empty()) {
-    show();
-  } else {
-    closeAllInstances();
-  }
-}
-
 void Dock::requestRedraw() {
   for (auto& inst : m_instances) {
     if (inst->surface != nullptr) {
@@ -484,7 +482,7 @@ bool Dock::onPointerEvent(const PointerEvent& event) {
     }
     m_hoveredInstance = it->second;
     shell::dock::DockInstance* const entered = m_hoveredInstance;
-    entered->pointerInside = true;
+    shell::dock::setDockPointerInside(*entered, true);
     entered->inputDispatcher.pointerEnter(static_cast<float>(event.sx), static_cast<float>(event.sy), event.serial);
     // pointerEnter can re-enter the Wayland event loop (tooltip popup creation),
     // which may clear or change m_hoveredInstance before we dereference it.
@@ -515,7 +513,7 @@ bool Dock::onPointerEvent(const PointerEvent& event) {
         endDrag(*m_hoveredInstance, false);
       }
       clearHoverZoomPointer(*m_hoveredInstance);
-      m_hoveredInstance->pointerInside = false;
+      shell::dock::setDockPointerInside(*m_hoveredInstance, false);
       m_hoveredInstance->inputDispatcher.pointerLeave();
 
       if (dockPointerHideAllowed(m_hoveredInstance->config, *m_hoveredInstance) && m_popupOwnerInstance == nullptr) {
@@ -546,11 +544,11 @@ bool Dock::onPointerEvent(const PointerEvent& event) {
       if (m_hoveredInstance != targetInstance) {
         if (m_hoveredInstance != nullptr) {
           clearHoverZoomPointer(*m_hoveredInstance);
-          m_hoveredInstance->pointerInside = false;
+          shell::dock::setDockPointerInside(*m_hoveredInstance, false);
           m_hoveredInstance->inputDispatcher.pointerLeave();
         }
         m_hoveredInstance = targetInstance;
-        m_hoveredInstance->pointerInside = true;
+        shell::dock::setDockPointerInside(*m_hoveredInstance, true);
         m_hoveredInstance->inputDispatcher.pointerEnter(
             static_cast<float>(event.sx), static_cast<float>(event.sy), event.serial
         );
@@ -705,13 +703,13 @@ void Dock::reevaluateSmartAutoHide() {
         m_platform->hasPointerPosition() && surface != nullptr && m_platform->lastPointerSurface() == surface;
     if (instance->pointerInside && !pointerOnDock) {
       clearHoverZoomPointer(*instance);
-      instance->pointerInside = false;
+      shell::dock::setDockPointerInside(*instance, false);
       instance->inputDispatcher.pointerLeave();
       if (m_hoveredInstance == instance) {
         m_hoveredInstance = nullptr;
       }
     } else if (!instance->pointerInside && pointerOnDock) {
-      instance->pointerInside = true;
+      shell::dock::setDockPointerInside(*instance, true);
       instance->inputDispatcher.pointerEnter(
           static_cast<float>(m_platform->lastPointerX()), static_cast<float>(m_platform->lastPointerY()),
           m_platform->lastInputSerial()
@@ -1117,12 +1115,13 @@ void Dock::closeItemMenu() {
     return;
   }
 
-  // Resync hover after grab dismiss — Leave is often missing while the menu is open.
+  // Resync hover after grab dismiss; Leave is often missing while the menu is open.
   const wl_surface* ownerSurface = owner->surface != nullptr ? owner->surface->wlSurface() : nullptr;
-  owner->pointerInside = m_platform != nullptr
+  const bool pointerInside = m_platform != nullptr
       && ownerSurface != nullptr
       && m_platform->hasPointerPosition()
       && m_platform->lastPointerSurface() == ownerSurface;
+  shell::dock::setDockPointerInside(*owner, pointerInside);
 
   if (owner->pointerInside) {
     const auto sx = static_cast<float>(m_platform->lastPointerX());

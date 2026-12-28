@@ -153,6 +153,46 @@
       </choices>
       <default>Auto</default>
     </entry>
+    <entry name="emergeColumnPolicy" key="EmergeColumnPolicy" type="Enum">
+      <label>Column width policy for the Emerge strip. Emerge balances the columns so the strip always fills the viewport; Kweri gives every column its own width, so the strip can be narrower than the screen and a lone column stays at the default width.</label>
+      <choices>
+        <choice name="Emerge"/>
+        <choice name="Kweri"/>
+      </choices>
+      <default>Kweri</default>
+    </entry>
+    <entry name="emergeScrollMode" key="EmergeScrollMode" type="Enum">
+      <label>How focusing a column scrolls the Emerge strip. Lazy scrolls only as far as needed to reveal the focused column; Centered always centres it; Grouped centres it together with as many neighbours as fit; OnOverflow behaves like Lazy until the focused column and the column focus came from no longer fit together.</label>
+      <choices>
+        <choice name="Lazy"/>
+        <choice name="Centered"/>
+        <choice name="Grouped"/>
+        <choice name="OnOverflow"/>
+      </choices>
+      <default>Lazy</default>
+    </entry>
+    <entry name="emergeDefaultColumnWidth" key="EmergeDefaultColumnWidth" type="Double">
+      <label>Default Emerge column width as a fraction of the work area. Under the Kweri policy this is the width a new column opens at; under the Emerge policy it is the width used for balanced multi-column layouts, while a lone column still fills the view.</label>
+      <default>0.5</default>
+      <min>0.05</min>
+      <max>1.0</max>
+    </entry>
+    <entry name="emergeMaximizeSingleColumn" key="EmergeMaximizeSingleColumn" type="Bool">
+      <label>Let a lone, untouched Kweri column fill the work area instead of keeping the default column width.</label>
+      <default>false</default>
+    </entry>
+    <entry name="emergeCenterGridWhenFits" key="EmergeCenterGridWhenFits" type="Bool">
+      <label>Centre an Emerge strip that is narrower than the work area instead of pinning it to the leading edge.</label>
+      <default>false</default>
+    </entry>
+    <entry name="emergeAlwaysCenterSingleColumn" key="EmergeAlwaysCenterSingleColumn" type="Bool">
+      <label>Centre a lone Emerge column in the work area regardless of the scroll mode.</label>
+      <default>false</default>
+    </entry>
+    <entry name="emergeTabbedByDefault" key="EmergeTabbedByDefault" type="Bool">
+      <label>Open new Emerge columns in tabbed display mode, showing only the active window of each column.</label>
+      <default>false</default>
+    </entry>
     <entry name="emergePresetColumnWidths" key="EmergePresetColumnWidths" type="StringList">
       <label>Column-width presets cycled through by the Emerge layout, as fractions of the work area (0-1).</label>
       <default code="true">QStringList{QStringLiteral("0.333"), QStringLiteral("0.5"), QStringLiteral("0.667"), QStringLiteral("0.75"), QStringLiteral("1")}</default>
@@ -162,7 +202,7 @@
       <default code="true">QStringList{QStringLiteral("0.333"), QStringLiteral("0.5"), QStringLiteral("0.667"), QStringLiteral("0.75"), QStringLiteral("1")}</default>
     </entry>
     <entry name="emergePeek" key="EmergePeek" type="Bool">
-      <label>Show a peek band at the bottom for Emerge columns scrolled off the strip instead of hiding them completely. Suppressed automatically when a monitor sits directly below the output.</label>
+      <label>Show a peek band at the bottom for Emerge columns scrolled off the strip instead of hiding them completely. Suppressed automatically when a monitor sits directly below the output, and ignored while sideways parking is enabled.</label>
       <default>false</default>
     </entry>
     <entry name="emergePeekHeight" key="EmergePeekHeight" type="Int">
@@ -171,8 +211,16 @@
       <min>0</min>
       <max>1000</max>
     </entry>
+    <entry name="emergeParkSideways" key="EmergeParkSideways" type="Bool">
+      <label>Park fully off-view Emerge columns just beyond the strip's leading and trailing edges so they slide in from the side, instead of parking them below every output. Any column whose parking region would cross another monitor automatically falls back to below-output parking. The bottom peek band is ignored while sideways parking is enabled.</label>
+      <default>true</default>
+    </entry>
+    <entry name="emergeSidePeek" key="EmergeSidePeek" type="Bool">
+      <label>While sideways parking is enabled, reveal the part of a parked column that fits in the outer gap or strut, minus the between-tile gap so the normal tile spacing is preserved. If the outer gap is smaller than the between-tile gap the column stays fully hidden. Has no effect when sideways parking is off.</label>
+      <default>true</default>
+    </entry>
     <entry name="emergeAppWidths" key="EmergeAppWidths" type="StringList">
-      <label>Per-app Emerge column widths as windowClass=fraction entries (for example firefox=0.5). The window class is matched exactly and case-insensitively.</label>
+      <label>Per-app Emerge column widths as windowClass=fraction entries (for example firefox=0.5). The window class is matched exactly and case-insensitively. A 100% rule locks the column to the full work area: manual resizing, preset cycling and ratio shortcuts cannot override it. A hidden locked column may still show a side-peek sliver in the outer gap but never enters the tiled area, and while it is hidden a lone visible normal column fills the tiled width.</label>
     </entry>
   </group>
   <group name="TilingRules">

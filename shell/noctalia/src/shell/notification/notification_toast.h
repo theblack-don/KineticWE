@@ -67,6 +67,8 @@ private:
     std::optional<std::string> icon;
     bool iconIsAppIcon = false;
     std::optional<NotificationImageData> imageData;
+    bool actionIcons = false;
+    std::optional<NotificationPreview> preview;
     Urgency urgency = Urgency::Normal;
     NotificationDndPolicy dndPolicy = NotificationDndPolicy::Respect;
     int displayDurationMs = 0; // -1 = persistent (no auto-dismiss)
@@ -144,6 +146,7 @@ private:
   static bool inputAreaBelongsToCard(const Instance::CardState& card, const InputArea* area);
 
   void ensureSurfaces();
+  void hideSurfaces();
   void destroySurfaces();
   void prepareFrame(Instance& inst, bool needsUpdate, bool needsLayout);
   void buildScene(Instance& inst, uint32_t width, uint32_t height);

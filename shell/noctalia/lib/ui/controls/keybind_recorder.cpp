@@ -7,6 +7,7 @@
 #include "cursor-shape-v1-client-protocol.h"
 #include "render/core/renderer.h"
 #include "render/scene/input_area.h"
+#include "render/scene/input_dispatcher.h"
 #include "ui/controls/glyph.h"
 #include "ui/controls/label.h"
 #include "ui/palette.h"
@@ -120,6 +121,12 @@ KeybindRecorder::KeybindRecorder() {
       markPaintDirty();
     }
   });
+  area->setOnKeyboardModalityChange([this] {
+    if (!m_recording) {
+      applyVisualState(VisualState::Focused);
+      markPaintDirty();
+    }
+  });
   area->setOnPress([this](const InputArea::PointerData& data) {
     if (data.pressed && m_enabled && !m_recording) {
       enterRecording();
@@ -217,11 +224,11 @@ void KeybindRecorder::reject(KeybindRejection reason) {
 
 void KeybindRecorder::setModifierPolicy(ModifierPolicy policy) { m_modifierPolicy = policy; }
 
-void KeybindRecorder::setSuperAllowed(bool allowed) {
-  if (m_superAllowed == allowed) {
+void KeybindRecorder::setAllowSuper(bool allowed) {
+  if (m_allowSuper == allowed) {
     return;
   }
-  m_superAllowed = allowed;
+  m_allowSuper = allowed;
   if (m_recording) {
     refreshLabel();
   }
@@ -272,7 +279,7 @@ void KeybindRecorder::handleKeyDown(std::uint32_t sym, std::uint32_t modifiers) 
   }
 
   // Must run before the modifier-preview branch so a bare Super press is also caught.
-  if (!m_superAllowed && (((m_pendingModifiers | modifiers) & KeyMod::Super) != 0 || KeySymbol::isSuperModifier(sym))) {
+  if (!m_allowSuper && (((m_pendingModifiers | modifiers) & KeyMod::Super) != 0 || KeySymbol::isSuperModifier(sym))) {
     reject(KeybindRejection::Super);
     return;
   }
@@ -316,7 +323,7 @@ void KeybindRecorder::handleKeyDown(std::uint32_t sym, std::uint32_t modifiers) 
   if ((effectiveModifiers & KeyMod::Shift) != 0 && !shiftAllowedAsModifier(sym)) {
     effectiveModifiers &= ~KeyMod::Shift;
   }
-  const std::uint32_t cleanModifiers = m_superAllowed ? effectiveModifiers : (effectiveModifiers & ~KeyMod::Super);
+  const std::uint32_t cleanModifiers = m_allowSuper ? effectiveModifiers : (effectiveModifiers & ~KeyMod::Super);
   KeyChord chord{.sym = sym, .modifiers = cleanModifiers};
   m_chord = chord;
   if (m_onCommit) {
@@ -359,7 +366,7 @@ void KeybindRecorder::exitRecording(bool /*commit*/) {
   if (m_onRecordingChanged) {
     m_onRecordingChanged(false);
   }
-  applyVisualState(VisualState::Idle);
+  applyVisualState(m_inputArea->focused() ? VisualState::Focused : VisualState::Idle);
   refreshLabel();
 }
 
@@ -372,7 +379,7 @@ void KeybindRecorder::refreshLabel() {
     if (m_pendingModifiers != 0) {
       const KeyChord preview{.sym = 0, .modifiers = m_pendingModifiers};
       std::string text;
-      if (m_superAllowed && (preview.modifiers & KeyMod::Super) != 0) {
+      if (m_allowSuper && (preview.modifiers & KeyMod::Super) != 0) {
         text += "Meta + ";
       }
       if ((preview.modifiers & KeyMod::Ctrl) != 0) {
@@ -383,6 +390,9 @@ void KeybindRecorder::refreshLabel() {
       }
       if ((preview.modifiers & KeyMod::Shift) != 0) {
         text += "Shift + ";
+      }
+      if ((preview.modifiers & KeyMod::Super) != 0) {
+        text += "Super + ";
       }
       text += "…";
       m_label->setText(text);
@@ -410,23 +420,19 @@ void KeybindRecorder::applyVisualState(VisualState state) {
     return;
   }
 
+  // Recording is the active state; started from the keyboard it is also focused, so it takes the focus color.
+  const bool keyboard = InputDispatcher::keyboardModality();
+  const ColorSpec recordingFill = colorSpecFromRole(keyboard ? ColorRole::Secondary : ColorRole::Primary);
+  const ColorSpec recordingContent = colorSpecFromRole(keyboard ? ColorRole::OnSecondary : ColorRole::OnPrimary);
   switch (state) {
   case VisualState::Idle:
-    setFill(colorSpecFromRole(ColorRole::SurfaceContainer));
-    setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
-    if (m_label != nullptr) {
-      const bool placeholder = !m_chord.has_value() || m_chord->sym == 0;
-      m_label->setColor(
-          placeholder ? colorSpecFromRole(ColorRole::OnSurfaceVariant) : colorSpecFromRole(ColorRole::OnSurface)
-      );
-    }
-    if (m_glyph != nullptr) {
-      m_glyph->setColor(colorSpecFromRole(ColorRole::OnSurfaceVariant));
-    }
-    break;
   case VisualState::Focused:
     setFill(colorSpecFromRole(ColorRole::SurfaceContainer));
-    setBorder(focusRingColorSpec(), Style::focusRingWidth);
+    if (state == VisualState::Focused && keyboard) {
+      setBorder(focusRingColorSpec(), Style::focusRingWidth);
+    } else {
+      setBorder(colorSpecFromRole(ColorRole::OutlineVariant), Style::borderWidth);
+    }
     if (m_label != nullptr) {
       const bool placeholder = !m_chord.has_value() || m_chord->sym == 0;
       m_label->setColor(
@@ -438,13 +444,13 @@ void KeybindRecorder::applyVisualState(VisualState state) {
     }
     break;
   case VisualState::Recording:
-    setFill(colorSpecFromRole(ColorRole::PrimaryContainer));
-    setBorder(colorSpecFromRole(ColorRole::Primary), Style::borderWidth);
+    setFill(recordingFill);
+    setBorder(recordingFill, Style::borderWidth);
     if (m_label != nullptr) {
-      m_label->setColor(colorSpecFromRole(ColorRole::OnPrimaryContainer));
+      m_label->setColor(recordingContent);
     }
     if (m_glyph != nullptr) {
-      m_glyph->setColor(colorSpecFromRole(ColorRole::OnPrimaryContainer));
+      m_glyph->setColor(recordingContent);
     }
     break;
   }

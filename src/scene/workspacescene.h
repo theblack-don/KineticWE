@@ -37,6 +37,14 @@ public:
     Item *overlayItem() const;
     Item *cursorItem() const;
 
+    /**
+     * Returns @c true if @a item belongs to a window that is confined by a
+     * scrolling layout to an output other than the one rendered in full by
+     * @a view. Views that cover more than one output (captures, regions) never
+     * confine anything.
+     */
+    static bool isConfinedAway(const SceneView *view, const Item *item);
+
     void attachRenderer(std::unique_ptr<ItemRenderer> &&renderer) override;
     void detachRenderer() override;
 

@@ -283,6 +283,25 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
     return isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect());
 }
 
+bool WorkspaceScene::isConfinedAway(const SceneView *view, const Item *item)
+{
+    if (!view) {
+        return false;
+    }
+    const LogicalOutput *confinementOutput = view->confinementOutput();
+    if (!confinementOutput) {
+        return false;
+    }
+    for (const Item *current = item; current; current = current->parentItem()) {
+        if (const auto windowItem = qobject_cast<const WindowItem *>(current)) {
+            const Window *window = windowItem->window();
+            const LogicalOutput *tiledOutput = window ? window->tiledOutput() : nullptr;
+            return tiledOutput && tiledOutput != confinementOutput;
+        }
+    }
+    return false;
+}
+
 /**
  * This returns
  * - true if the search is complete and the visible parts of
@@ -300,6 +319,11 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
     }
     if (!item || !item->isVisible() || item->opacity() == 0.0 || item->boundingRect().isEmpty()
         || !view->viewport().intersects(item->mapToView(item->boundingRect(), view))) {
+        return std::nullopt;
+    }
+    if (WorkspaceScene::isConfinedAway(view, item)) {
+        // A window confined to another output must not reach an overlay or
+        // underlay of this view, nor mark any region of it as effected or opaque.
         return std::nullopt;
     }
     if (item->hasEffects()) {
@@ -790,6 +814,13 @@ void WorkspaceScene::createStackingOrder()
     for (Item *item : std::as_const(items)) {
         WindowItem *windowItem = static_cast<WindowItem *>(item);
         if (painted_delegate && painted_delegate->shouldHideWindow(windowItem->window())) {
+            continue;
+        }
+        if (isConfinedAway(painted_delegate, windowItem)) {
+            // Windows confined to another output by a scrolling layout must
+            // not bleed into this one. Drop their pending repaints for this
+            // view, since nothing else will consume them.
+            resetRepaintsHelper(windowItem, painted_delegate);
             continue;
         }
         if (windowItem->isVisible()) {

@@ -2424,17 +2424,24 @@ void Workspace::desktopResized(const QHash<Window *, LogicalOutput *> &oldOutput
         setActiveOutput(m_outputs[0]);
     }
 
+    const auto outputFor = [this](Window *window, const QPointF &center) {
+        LogicalOutput *tiled = window->tiledOutput();
+        if (tiled && m_outputs.contains(tiled)) {
+            return tiled;
+        }
+        return outputAt(center);
+    };
     const auto stack = stackingOrder();
     for (Window *window : stack) {
-        window->setMoveResizeOutput(outputAt(window->moveResizeGeometry().center()));
-        window->setOutput(outputAt(window->frameGeometry().center()));
+        window->setMoveResizeOutput(outputFor(window, window->moveResizeGeometry().center()));
+        window->setOutput(outputFor(window, window->frameGeometry().center()));
     }
 
     // TODO: Track uninitialized windows in the Workspace too.
     const auto windows = waylandServer()->windows();
     for (Window *window : windows) {
-        window->setMoveResizeOutput(outputAt(window->moveResizeGeometry().center()));
-        window->setOutput(outputAt(window->frameGeometry().center()));
+        window->setMoveResizeOutput(outputFor(window, window->moveResizeGeometry().center()));
+        window->setOutput(outputFor(window, window->frameGeometry().center()));
     }
 
     // restore cursor position

@@ -220,6 +220,30 @@ const std::vector<std::string>& TilingPage::emergeAxisLabels() {
   return labels;
 }
 
+const std::vector<std::string>& TilingPage::emergeColumnPolicyValues() {
+  static const std::vector<std::string> values{"Emerge", "Kweri"};
+  return values;
+}
+
+const std::vector<std::string>& TilingPage::emergeColumnPolicyLabels() {
+  static const std::vector<std::string> labels{
+      "Emerge (balanced widths)", "Kweri (independent widths)",
+  };
+  return labels;
+}
+
+const std::vector<std::string>& TilingPage::emergeScrollModeValues() {
+  static const std::vector<std::string> values{"Lazy", "Centered", "Grouped", "OnOverflow"};
+  return values;
+}
+
+const std::vector<std::string>& TilingPage::emergeScrollModeLabels() {
+  static const std::vector<std::string> labels{
+      "Lazy (scroll only as needed)", "Centered", "Grouped", "On overflow",
+  };
+  return labels;
+}
+
 
 const std::vector<TilingPage::Field>& TilingPage::fields() {
   static const std::vector<Field> table = [] {
@@ -441,6 +465,82 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
     });
     f.push_back(Field{
         .group = "Tiling",
+        .key = "EmergeColumnPolicy",
+        .control = ControlKind::Select,
+        .title = "Emerge: column width policy",
+        .subtitle = "Emerge balances column widths to fill the viewport; Kweri gives every column "
+                    "its own width, so a lone column keeps the default width",
+        .pageGroup = "Emerge",
+        .optionValues = &emergeColumnPolicyValues(),
+        .optionLabels = &emergeColumnPolicyLabels(),
+        .fallback = Value{std::string("Kweri")},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeScrollMode",
+        .control = ControlKind::Select,
+        .title = "Emerge: focus scroll mode",
+        .subtitle = "How focusing a column scrolls the strip: Lazy reveals it, Centered centres it, "
+                    "Grouped centres it with its neighbours, On overflow centres only when the focused "
+                    "column and its neighbour no longer fit together",
+        .pageGroup = "Emerge",
+        .optionValues = &emergeScrollModeValues(),
+        .optionLabels = &emergeScrollModeLabels(),
+        .fallback = Value{std::string("Lazy")},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeDefaultColumnWidth",
+        .control = ControlKind::Slider,
+        .title = "Emerge: default column width (Kweri)",
+        .subtitle = "Width of a new Kweri column as a fraction of the work area",
+        .pageGroup = "Emerge",
+        .minValue = 0.05,
+        .maxValue = 1.0,
+        .step = 0.05,
+        .fallback = Value{0.5},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeMaximizeSingleColumn",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: maximize a lone Kweri column",
+        .subtitle = "Let a lone, untouched Kweri column fill the work area instead of keeping the "
+                    "default column width",
+        .pageGroup = "Emerge",
+        .fallback = Value{false},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeCenterGridWhenFits",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: centre a strip that fits",
+        .subtitle = "Centre the strip when it is narrower than the work area instead of pinning it "
+                    "to the leading edge",
+        .pageGroup = "Emerge",
+        .fallback = Value{false},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeAlwaysCenterSingleColumn",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: centre a lone column",
+        .subtitle = "Centre a lone column in the work area regardless of the focus scroll mode",
+        .pageGroup = "Emerge",
+        .fallback = Value{false},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeTabbedByDefault",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: open columns tabbed",
+        .subtitle = "Open new columns in tabbed display mode, showing only the active window of each "
+                    "column",
+        .pageGroup = "Emerge",
+        .fallback = Value{false},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
         .key = "EmergePresetColumnWidths",
         .control = ControlKind::Text,
         .title = "Emerge: column width presets",
@@ -469,7 +569,8 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
         .control = ControlKind::Toggle,
         .title = "Emerge: peek off-screen windows",
         .subtitle = "Show a sliver of the columns scrolled off the strip in a band at the bottom "
-                    "instead of hiding them; suppressed when a monitor sits directly below",
+                    "instead of hiding them; suppressed when a monitor sits directly below, and "
+                    "ignored while sideways parking is enabled",
         .pageGroup = "Emerge",
         .fallback = Value{false},
     });
@@ -487,12 +588,39 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
     });
     f.push_back(Field{
         .group = "Tiling",
+        .key = "EmergeParkSideways",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: park off-screen columns sideways",
+        .subtitle = "Park fully off-screen columns just beyond the strip's leading and trailing edges "
+                    "so they slide in from the side instead of from below; a column whose parking "
+                    "region would cross another monitor falls back to below-output parking. The "
+                    "bottom peek band is ignored while this is enabled",
+        .pageGroup = "Emerge",
+        .fallback = Value{true},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "EmergeSidePeek",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: side-peek into the outer gap",
+        .subtitle = "While sideways parking is enabled, show the part of a parked column that fits "
+                    "in the outer gap or strut, minus the between-tile gap so normal tile spacing "
+                    "is preserved; a gap smaller than the between-tile gap hides it fully, and this "
+                    "has no effect when sideways parking is off",
+        .pageGroup = "Emerge",
+        .fallback = Value{true},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
         .key = "EmergeAppWidths",
         .control = ControlKind::EmergeAppWidths,
         .title = "Emerge: app column widths",
         .subtitle = "Open a matching app at a fixed column width. The window class is matched exactly "
                     "(case-insensitive); applies to open and newly opened windows, and a manual resize "
-                    "overrides it.",
+                    "overrides it. A 100% rule locks the column to the full work area instead: manual "
+                    "resizing, presets and ratio shortcuts cannot override it. A hidden locked column "
+                    "may still side-peek in the outer gap but never enters the tiled area; while it "
+                    "is hidden a lone visible normal column fills the tiled width.",
         .pageGroup = "Emerge",
         .fallback = Value{std::vector<std::string>{}},
     });

@@ -50,7 +50,6 @@ public:
   void closeAllInstances();
   void onOutputChange();
   void refresh();
-  void toggleVisibility();
   void requestLayout();
   void requestRedraw();
   bool onPointerEvent(const PointerEvent& event);
@@ -85,6 +84,7 @@ private:
   ConfigService* m_config = nullptr;
   RenderContext* m_renderContext = nullptr;
   DockConfig m_lastDockConfig{};
+  AppIconSource m_lastAppIconSource = AppIconSource::DESKTOP;
   ShadowStyle m_lastShadow;
   std::vector<std::string> m_lastBarLayerStack;
   IconResolver m_iconResolver;

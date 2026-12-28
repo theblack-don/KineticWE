@@ -156,6 +156,7 @@ integrationTest(NAME testTilingResize SRCS tiling_resize_test.cpp OPTIONAL_LIBS 
 integrationTest(NAME testTilingCenterTile SRCS tiling_center_tile_test.cpp OPTIONAL_LIBS XCB::ICCCM)
 integrationTest(NAME testTilingAutoGrid SRCS tiling_autogrid_test.cpp OPTIONAL_LIBS XCB::ICCCM)
 integrationTest(NAME testTilingColumns SRCS tiling_columns_test.cpp OPTIONAL_LIBS XCB::ICCCM)
+integrationTest(NAME testTilingEmerge SRCS tiling_emerge_test.cpp OPTIONAL_LIBS XCB::ICCCM)
 integrationTest(NAME testFractionalScaling SRCS fractional_scaling_test.cpp)
 integrationTest(NAME testMoveResize SRCS move_resize_window_test.cpp)
 integrationTest(NAME testPlasmaWindow SRCS plasmawindow_test.cpp OPTIONAL_LIBS XCB::ICCCM PROPERTIES RUN_SERIAL TRUE)

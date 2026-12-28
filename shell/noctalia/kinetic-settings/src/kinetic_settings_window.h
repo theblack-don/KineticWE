@@ -73,7 +73,7 @@ public:
   void open();
   void close();
   void toggle();
-  [[nodiscard]] bool isOpen() const noexcept { return m_surface != nullptr; }
+  [[nodiscard]] bool isOpen() const noexcept { return m_surface != nullptr && m_surface->isRunning(); }
 
   [[nodiscard]] bool ownsKeyboardSurface(wl_surface* surface) const noexcept;
   [[nodiscard]] bool onPointerEvent(const PointerEvent& event);
@@ -115,6 +115,10 @@ private:
   };
 
   void destroyWindow();
+  // Tears down the window content. hideWindow() keeps the toplevel surface and unmaps it,
+  // destroyWindow() also releases it.
+  void resetWindowState();
+  void hideWindow();
   void prepareFrame(bool needsUpdate, bool needsLayout);
   void buildScene(float width, float height);
   // Sizes the explicit-size chrome (background + main container) to the window

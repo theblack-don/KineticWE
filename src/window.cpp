@@ -229,6 +229,9 @@ bool Window::isOnActiveOutput() const
 
 bool Window::isOnOutput(LogicalOutput *output) const
 {
+    if (m_tiledOutput) {
+        return m_tiledOutput == output;
+    }
     return output->geometry().intersects(frameGeometry().toRect());
 }
 
@@ -343,8 +346,16 @@ QMatrix4x4 Window::inputTransformation() const
     return m;
 }
 
+bool Window::isOutsideTiledOutput(const QPointF &point) const
+{
+    return m_tiledOutput && !m_tiledOutput->geometryF().contains(point);
+}
+
 bool Window::hitTest(const QPointF &point) const
 {
+    if (isOutsideTiledOutput(point)) {
+        return false;
+    }
     if (isDecorated()) {
         if (m_decoration.inputRegion.contains(mapToFrame(point))) {
             return true;
@@ -3444,7 +3455,7 @@ void Window::setMoveResizeGeometry(const RectF &geo)
         // center here would clobber that and re-introduce the bug where
         // dragging a large window across multiple outputs leaves it on an
         // intermediate output.
-        setMoveResizeOutput(workspace()->outputAt(geo.center()));
+        setMoveResizeOutput(tiledOutput() ? tiledOutput() : workspace()->outputAt(geo.center()));
     }
 }
 
@@ -3839,6 +3850,46 @@ Tile *Window::requestedTile() const
     return m_requestedTile;
 }
 
+LogicalOutput *Window::tiledOutput() const
+{
+    return m_tiledOutput;
+}
+
+void Window::setTiledOutput(LogicalOutput *output)
+{
+    if (m_tiledOutput == output) {
+        return;
+    }
+    // Damage the window before and after the change: repaints are filtered by
+    // the confining output, so the output it leaves and the one it enters each
+    // need their own repaint.
+    if (m_windowItem) {
+        m_windowItem->scheduleSceneRepaint(m_windowItem->boundingRect());
+    }
+    m_tiledOutput = output;
+    if (m_windowItem) {
+        m_windowItem->scheduleSceneRepaint(m_windowItem->boundingRect());
+    }
+
+    // A confined window belongs to its tile's output even when most of its
+    // geometry overhangs a neighbour; keep the output-dependent state in sync.
+    Workspace *ws = workspace();
+    if (isDeleted() || !ws || isInteractiveMoveResize()) {
+        return;
+    }
+    if (output) {
+        setMoveResizeOutput(output);
+        setOutput(output);
+    } else {
+        if (LogicalOutput *moveOutput = ws->outputAt(moveResizeGeometry().center())) {
+            setMoveResizeOutput(moveOutput);
+        }
+        if (LogicalOutput *windowOutput = ws->outputAt(frameGeometry().center())) {
+            setOutput(windowOutput);
+        }
+    }
+}
+
 void Window::requestTile(Tile *tile)
 {
     if (isDeleted()) {
@@ -3952,10 +4003,12 @@ RectF Window::moveToArea(const RectF &geometry, const RectF &oldArea, const Rect
 
 RectF Window::ensureSpecialStateGeometry(const RectF &geometry)
 {
-    if (isRequestedFullScreen()) {
-        return workspace()->clientArea(FullScreenArea, this, geometry.center());
-    } else if (requestedMaximizeMode() != MaximizeRestore) {
-        const RectF maximizeArea = workspace()->clientArea(MaximizeArea, this, geometry.center());
+    LogicalOutput *effectiveOutput = tiledOutput() ? tiledOutput() : workspace()->outputAt(geometry.center());
+    if (effectiveOutput && isRequestedFullScreen()) {
+        return workspace()->clientArea(FullScreenArea, this, effectiveOutput);
+    }
+    if (effectiveOutput && requestedMaximizeMode() != MaximizeRestore) {
+        const RectF maximizeArea = workspace()->clientArea(MaximizeArea, this, effectiveOutput);
         RectF ret = geometry;
         if (requestedMaximizeMode() & MaximizeHorizontal) {
             ret.setLeft(maximizeArea.left());
@@ -3966,11 +4019,11 @@ RectF Window::ensureSpecialStateGeometry(const RectF &geometry)
             ret.setBottom(maximizeArea.bottom());
         }
         return keepInArea(ret, maximizeArea, false);
-    } else if (requestedTile()) {
-        return requestedTile()->windowGeometry();
-    } else {
-        return geometry;
     }
+    if (requestedTile()) {
+        return requestedTile()->windowGeometry();
+    }
+    return geometry;
 }
 
 void Window::sendToOutput(LogicalOutput *newOutput)
@@ -4045,7 +4098,7 @@ void Window::checkWorkspacePosition(RectF oldGeometry, LogicalOutput *oldOutput)
     RectF screenArea;
     if (workspace()->inRearrange()) {
         // check if the window is on an about to be destroyed output
-        LogicalOutput *newOutput = oldOutput;
+        LogicalOutput *newOutput = tiledOutput() ? tiledOutput() : oldOutput;
         if (!workspace()->outputs().contains(newOutput)) {
             newOutput = workspace()->outputAt(newGeom.center());
         }
@@ -4057,8 +4110,10 @@ void Window::checkWorkspacePosition(RectF oldGeometry, LogicalOutput *oldOutput)
         screenArea = newOutput->geometry();
         newGeom.translate(screenArea.topLeft() - oldScreenArea.topLeft());
     } else {
-        oldScreenArea = workspace()->clientArea(ScreenArea, workspace()->outputAt(oldGeometry.center())).toRect();
-        screenArea = workspace()->clientArea(ScreenArea, this, newGeom.center()).toRect();
+        LogicalOutput *oldAreaOutput = tiledOutput() ? tiledOutput() : workspace()->outputAt(oldGeometry.center());
+        LogicalOutput *newAreaOutput = tiledOutput() ? tiledOutput() : workspace()->outputAt(newGeom.center());
+        oldScreenArea = workspace()->clientArea(ScreenArea, oldAreaOutput).toRect();
+        screenArea = workspace()->clientArea(ScreenArea, newAreaOutput).toRect();
     }
 
     if (isRequestedFullScreen() || requestedMaximizeMode() != MaximizeRestore || requestedQuickTileMode() != QuickTileMode(QuickTileFlag::None)) {
