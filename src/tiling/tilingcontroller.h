@@ -86,6 +86,16 @@ public:
     void focusRight();
     void focusUp();
     void focusDown();
+    /**
+     * Focus the neighboring tiled window in @p direction from the active
+     * tiled window. No-op when there is no active tiled window or no
+     * neighbor in that direction.
+     */
+    void focusTiledNeighbor(LayoutEngine::FocusDirection direction);
+    /**
+     * Whether the active tiled window has a tiled neighbor in @p direction.
+     */
+    bool hasTiledNeighbor(LayoutEngine::FocusDirection direction) const;
     void swapUp();
     void swapDown();
     void swapLeft();
@@ -190,6 +200,9 @@ public:
 
     /** Whether native tiling is currently enabled (kwinrc [Tiling] Enabled). */
     bool isEnabled() const { return m_enabled; }
+
+    /** Whether 3-finger touchpad swipes focus tiled neighbors ([Tiling] ThreeFingerSwipeFocus). */
+    bool threeFingerSwipeFocus() const { return m_threeFingerSwipeFocus; }
 
     /**
      * The layout kind in effect for (@p output, @p desktop): the live
@@ -299,6 +312,7 @@ private:
     LayoutEngine *activeLayoutEngine() const;
     LayoutEngine *layoutEngineForWindow(Window *window, LogicalOutput **output = nullptr, VirtualDesktop **desktop = nullptr) const;
     Window *activeTiledWindow() const;
+    Window *tiledNeighborInDirection(LayoutEngine::FocusDirection direction) const;
 
     void setupLayoutEngine(TileManager *manager, VirtualDesktop *desktop, LayoutEngine::LayoutKind kind);
     LayoutEngine::LayoutKind resolveLayoutKind(LogicalOutput *output, VirtualDesktop *desktop = nullptr) const;
@@ -357,6 +371,9 @@ private:
     // Owned by this controller. Registered on the session bus at /Tiling.
     TilingDBusInterface *m_dbusInterface = nullptr;
     bool m_enabled = true;
+    // Opt-in: 3-finger touchpad swipes focus the neighboring tiled window
+    // instead of switching virtual desktops.
+    bool m_threeFingerSwipeFocus = false;
     LayoutEngine::LayoutKind m_defaultLayout = LayoutEngine::LayoutKind::MasterStack;
     // Per-tile resize step. Units: weight (master/stack column ratio) for
     // horizontal axis on a master/stack layout, otherwise a per-leaf weight

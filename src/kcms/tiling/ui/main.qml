@@ -256,6 +256,31 @@ KCM.SimpleKCM {
                 Layout.fillWidth: true
                 opacity: 0.7
             }
+
+            Item {
+                Kirigami.FormData.isSection: true
+                Kirigami.FormData.label: i18n("Gestures")
+            }
+
+            QQC2.CheckBox {
+                id: threeFingerSwipeFocus
+                Kirigami.FormData.label: i18n("3-finger swipe:")
+                text: i18n("Focus neighboring tiled window")
+                checked: kcm.settings.threeFingerSwipeFocus
+                onToggled: kcm.settings.threeFingerSwipeFocus = checked
+                KCM.SettingStateBinding {
+                    configObject: kcm.settings
+                    settingName: "threeFingerSwipeFocus"
+                }
+            }
+
+            QQC2.Label {
+                Kirigami.FormData.label: i18nc("@info", "Note:")
+                text: xi18nc("@info", "When tiling is enabled, a three-finger touchpad swipe focuses the neighboring tiled window in the swipe direction. If there is no tiled neighbor in that direction, it switches virtual desktops instead. Swipe left/right to focus the window to the right/left, and swipe up/down to focus the window below/above. Four-finger touchpad and touchscreen swipes still switch desktops.")
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+                opacity: 0.7
+            }
         }
 
         Kirigami.FormLayout {

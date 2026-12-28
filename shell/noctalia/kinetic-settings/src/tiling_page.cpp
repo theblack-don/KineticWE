@@ -450,6 +450,18 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
         .integerValue = true,
         .fallback = Value{3},
     });
+    f.push_back(Field{
+        .group = "Tiling",
+        .key = "ThreeFingerSwipeFocus",
+        .control = ControlKind::Toggle,
+        .title = "3-finger swipe window focus",
+        .subtitle = "Focus the neighboring tiled window with three-finger touchpad swipes; if no "
+                    "tiled neighbor exists in that direction, the swipe switches virtual desktops "
+                    "instead. Uses natural content direction (left/right focus right/left, up/down "
+                    "focus down/up). Four-finger touchpad and touchscreen swipes are unchanged.",
+        .pageGroup = "Behavior",
+        .fallback = Value{false},
+    });
 
     // Emerge ---------------------------------------------------------------
     f.push_back(Field{

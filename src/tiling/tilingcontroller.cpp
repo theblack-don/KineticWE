@@ -376,6 +376,7 @@ void TilingController::reconfigure()
 
     const bool wasEnabled = m_enabled;
     m_enabled = tilingGroup.readEntry("Enabled", true);
+    m_threeFingerSwipeFocus = tilingGroup.readEntry("ThreeFingerSwipeFocus", false);
     m_defaultLayout = LayoutEngine::layoutKindFromString(
         tilingGroup.readEntry("DefaultLayout", QStringLiteral("MasterStack")));
     // Whitelist of layouts the user wants available. Order in the list also
@@ -1966,6 +1967,34 @@ void TilingController::focusInDirection(LayoutEngine::FocusDirection direction)
     Window *target = engine->windowInDirection(window, direction);
     if (target && m_workspace) {
         m_workspace->activateWindow(target);
+    }
+}
+
+Window *TilingController::tiledNeighborInDirection(LayoutEngine::FocusDirection direction) const
+{
+    Window *window = activeTiledWindow();
+    if (!window) {
+        return nullptr;
+    }
+    LayoutEngine *engine = layoutEngineForWindow(window);
+    if (!engine) {
+        return nullptr;
+    }
+    Window *target = engine->windowInDirection(window, direction);
+    return (target && target != window) ? target : nullptr;
+}
+
+bool TilingController::hasTiledNeighbor(LayoutEngine::FocusDirection direction) const
+{
+    return tiledNeighborInDirection(direction) != nullptr;
+}
+
+void TilingController::focusTiledNeighbor(LayoutEngine::FocusDirection direction)
+{
+    if (Window *target = tiledNeighborInDirection(direction)) {
+        if (m_workspace) {
+            m_workspace->activateWindow(target);
+        }
     }
 }
 

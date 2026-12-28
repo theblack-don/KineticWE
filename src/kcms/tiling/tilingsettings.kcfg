@@ -144,6 +144,10 @@
       <min>3</min>
       <max>5</max>
     </entry>
+    <entry name="threeFingerSwipeFocus" key="ThreeFingerSwipeFocus" type="Bool">
+      <label>Focus the neighboring tiled window with three-finger touchpad swipes. If there is no tiled neighbor in that direction, the swipe switches virtual desktops instead. Swipes follow natural content direction (left/right focus the window to the right/left, up/down focus the window below/above). Four-finger touchpad and touchscreen swipes are unchanged.</label>
+      <default>false</default>
+    </entry>
     <entry name="emergeAxis" key="EmergeAxis" type="Enum">
       <label>Direction the Emerge strip runs. Auto picks horizontal on a landscape output and vertical on a portrait one.</label>
       <choices>

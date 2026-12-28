@@ -13,6 +13,7 @@
 #endif
 #include "core/output.h"
 #include "input.h"
+#include "tiling/tilingcontroller.h"
 #include "wayland/plasmavirtualdesktop.h"
 #include "workspace.h"
 // KDE
@@ -242,6 +243,7 @@ VirtualDesktopManager::VirtualDesktopManager(QObject *parent)
 #endif
     , m_swipeGestureReleasedY(new QAction(this))
     , m_swipeGestureReleasedX(new QAction(this))
+    , m_swipeGestureTouchpad3X(new QAction(this))
 {
 }
 
@@ -784,6 +786,7 @@ void VirtualDesktopManager::initShortcuts()
     // These connections decide which desktop to end on after gesture ends
     connect(m_swipeGestureReleasedX.get(), &QAction::triggered, this, &VirtualDesktopManager::gestureReleasedX);
     connect(m_swipeGestureReleasedY.get(), &QAction::triggered, this, &VirtualDesktopManager::gestureReleasedY);
+    connect(m_swipeGestureTouchpad3X.get(), &QAction::triggered, this, &VirtualDesktopManager::gestureReleasedTouchpad3X);
     const auto emitCurrentChanging = [this]() {
         if (m_perOutputVirtualDesktops) {
             LogicalOutput *output = workspace()->activeOutput();
@@ -808,17 +811,63 @@ void VirtualDesktopManager::initShortcuts()
             emitCurrentChanging();
         }
     };
-    input()->registerTouchpadSwipeShortcut(SwipeDirection::Left, 3, m_swipeGestureReleasedX.get(), left);
-    input()->registerTouchpadSwipeShortcut(SwipeDirection::Right, 3, m_swipeGestureReleasedX.get(), right);
+    const auto shouldFocus = [this](LayoutEngine::FocusDirection direction) {
+        if (!isThreeFingerSwipeFocusActive()) {
+            return false;
+        }
+        Workspace *ws = workspace();
+        TilingController *tiling = ws ? ws->tilingController() : nullptr;
+        return tiling && tiling->hasTiledNeighbor(direction);
+    };
+    const auto touchpad3Left = [this, left, shouldFocus](qreal cb) {
+        if (!m_swipeGestureDecided) {
+            m_swipeGestureDecided = true;
+            m_swipeFocusGesture = shouldFocus(LayoutEngine::FocusDirection::Right);
+        }
+        if (m_swipeFocusGesture) {
+            m_swipeFocusOffset.setX(cb);
+        } else {
+            left(cb);
+        }
+    };
+    const auto touchpad3Right = [this, right, shouldFocus](qreal cb) {
+        if (!m_swipeGestureDecided) {
+            m_swipeGestureDecided = true;
+            m_swipeFocusGesture = shouldFocus(LayoutEngine::FocusDirection::Left);
+        }
+        if (m_swipeFocusGesture) {
+            m_swipeFocusOffset.setX(-cb);
+        } else {
+            right(cb);
+        }
+    };
+    input()->registerTouchpadSwipeShortcut(SwipeDirection::Left, 3, m_swipeGestureTouchpad3X.get(), touchpad3Left);
+    input()->registerTouchpadSwipeShortcut(SwipeDirection::Right, 3, m_swipeGestureTouchpad3X.get(), touchpad3Right);
     input()->registerTouchpadSwipeShortcut(SwipeDirection::Left, 4, m_swipeGestureReleasedX.get(), left);
     input()->registerTouchpadSwipeShortcut(SwipeDirection::Right, 4, m_swipeGestureReleasedX.get(), right);
-    input()->registerTouchpadSwipeShortcut(SwipeDirection::Down, 3, m_swipeGestureReleasedY.get(), [this, emitCurrentChanging](qreal cb) {
+    input()->registerTouchpadSwipeShortcut(SwipeDirection::Down, 3, m_swipeGestureReleasedY.get(), [this, emitCurrentChanging, shouldFocus](qreal cb) {
+        if (!m_swipeGestureDecided) {
+            m_swipeGestureDecided = true;
+            m_swipeFocusGesture = shouldFocus(LayoutEngine::FocusDirection::Up);
+        }
+        if (m_swipeFocusGesture) {
+            m_swipeFocusOffset.setY(-cb);
+            return;
+        }
         if (grid().height() > 1) {
             m_currentDesktopOffset.setY(-cb);
             emitCurrentChanging();
         }
     });
-    input()->registerTouchpadSwipeShortcut(SwipeDirection::Up, 3, m_swipeGestureReleasedY.get(), [this, emitCurrentChanging](qreal cb) {
+    input()->registerTouchpadSwipeShortcut(SwipeDirection::Up, 3, m_swipeGestureReleasedY.get(), [this, emitCurrentChanging, shouldFocus](qreal cb) {
+        if (!m_swipeGestureDecided) {
+            m_swipeGestureDecided = true;
+            m_swipeFocusGesture = shouldFocus(LayoutEngine::FocusDirection::Down);
+        }
+        if (m_swipeFocusGesture) {
+            m_swipeFocusOffset.setY(cb);
+            return;
+        }
         if (grid().height() > 1) {
             m_currentDesktopOffset.setY(cb);
             emitCurrentChanging();
@@ -885,8 +934,39 @@ void VirtualDesktopManager::initShortcuts()
     input()->registerAxisShortcut(Qt::MetaModifier, PointerAxisUp, prevMetaAction);
 }
 
+bool VirtualDesktopManager::isThreeFingerSwipeFocusActive() const
+{
+    Workspace *ws = workspace();
+    if (!ws) {
+        return false;
+    }
+    TilingController *tiling = ws->tilingController();
+    return tiling && tiling->isEnabled() && tiling->threeFingerSwipeFocus();
+}
+
 void VirtualDesktopManager::gestureReleasedY()
 {
+    const bool focusGesture = m_swipeFocusGesture;
+    const QPointF focusOffset = m_swipeFocusOffset;
+    m_swipeGestureDecided = false;
+    m_swipeFocusGesture = false;
+    m_swipeFocusOffset = QPointF(0, 0);
+
+    if (focusGesture) {
+        m_currentDesktopOffset = QPointF(0, 0);
+        Workspace *ws = workspace();
+        TilingController *tiling = ws ? ws->tilingController() : nullptr;
+        if (!tiling) {
+            return;
+        }
+        if (focusOffset.y() >= GESTURE_SWITCH_THRESHOLD) {
+            tiling->focusTiledNeighbor(LayoutEngine::FocusDirection::Down);
+        } else if (focusOffset.y() <= -GESTURE_SWITCH_THRESHOLD) {
+            tiling->focusTiledNeighbor(LayoutEngine::FocusDirection::Up);
+        }
+        return;
+    }
+
     auto current = currentDesktop();
     // Note that if desktop wrapping is disabled and there's no desktop above or below,
     // above() and below() will return the current desktop.
@@ -925,6 +1005,32 @@ void VirtualDesktopManager::gestureReleasedX()
         Q_EMIT currentChangingCancelled();
     }
     m_currentDesktopOffset = QPointF(0, 0);
+}
+
+void VirtualDesktopManager::gestureReleasedTouchpad3X()
+{
+    const bool focusGesture = m_swipeFocusGesture;
+    const QPointF focusOffset = m_swipeFocusOffset;
+    m_swipeGestureDecided = false;
+    m_swipeFocusGesture = false;
+    m_swipeFocusOffset = QPointF(0, 0);
+
+    if (!focusGesture) {
+        gestureReleasedX();
+        return;
+    }
+
+    m_currentDesktopOffset = QPointF(0, 0);
+    Workspace *ws = workspace();
+    TilingController *tiling = ws ? ws->tilingController() : nullptr;
+    if (!tiling) {
+        return;
+    }
+    if (focusOffset.x() >= GESTURE_SWITCH_THRESHOLD) {
+        tiling->focusTiledNeighbor(LayoutEngine::FocusDirection::Right);
+    } else if (focusOffset.x() <= -GESTURE_SWITCH_THRESHOLD) {
+        tiling->focusTiledNeighbor(LayoutEngine::FocusDirection::Left);
+    }
 }
 
 void VirtualDesktopManager::initSwitchToShortcuts()

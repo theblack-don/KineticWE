@@ -543,6 +543,7 @@ private Q_SLOTS:
      */
     void gestureReleasedY();
     void gestureReleasedX();
+    void gestureReleasedTouchpad3X();
 
 private:
     /**
@@ -555,6 +556,7 @@ private:
      */
     void initSwitchToShortcuts();
     void updateLegacyPlasmaVirtualDesktops(VirtualDesktop *activeDesktop);
+    bool isThreeFingerSwipeFocusActive() const;
 
     /**
      * Creates an action and connects it to the @p slot in this Manager. This method is
@@ -601,7 +603,11 @@ private:
 
     std::unique_ptr<QAction> m_swipeGestureReleasedY;
     std::unique_ptr<QAction> m_swipeGestureReleasedX;
+    std::unique_ptr<QAction> m_swipeGestureTouchpad3X;
     QPointF m_currentDesktopOffset = QPointF(0, 0);
+    QPointF m_swipeFocusOffset = QPointF(0, 0);
+    bool m_swipeGestureDecided = false;
+    bool m_swipeFocusGesture = false;
 
     KWIN_SINGLETON_VARIABLE(VirtualDesktopManager, s_manager)
 };
