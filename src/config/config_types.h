@@ -468,14 +468,10 @@ struct WidgetConfig {
 
   const WidgetSettingValue* findSetting(const std::string& key) const;
   std::string getString(const std::string& key, const std::string& fallback = {}) const;
-  std::vector<std::string> getStringList(const std::string& key, const std::vector<std::string>& fallback = {}) const;
-  std::int64_t getInt(const std::string& key, std::int64_t fallback = 0) const;
   double getDouble(const std::string& key, double fallback = 0.0) const;
   bool getBool(const std::string& key, bool fallback = false) const;
   ColorSpec getColorSpec(const std::string& key, const ColorSpec& fallback, std::string_view context = {}) const;
   std::optional<ColorSpec> getOptionalColorSpec(const std::string& key, std::string_view context = {}) const;
-  std::unordered_map<std::string, std::string>
-  getStringMap(const std::string& key, const std::unordered_map<std::string, std::string>& fallback = {}) const;
   bool hasSetting(const std::string& key) const;
 
   bool operator==(const WidgetConfig&) const = default;
@@ -906,7 +902,7 @@ struct NotificationConfig {
   bool showProgressBar = true;
   bool groupByApp = true;
   std::string position = "top_right";
-  std::string layer = "top"; // top | overlay
+  std::string layer = "overlay"; // top | overlay
   float scale = 1.0F;
   std::int32_t width = kDefaultWidth;
   float backgroundOpacity = 0.97F; // toast card background alpha (0.0–1.0)
@@ -1124,6 +1120,16 @@ constexpr EnumOption<ScreenshotFormat> kScreenshotFormats[] = {
     {ScreenshotFormat::Jxl, "jxl", "settings.options.screenshot.format.jxl"},
 };
 
+enum class AppIconSource : std::uint8_t {
+  WINDOW,
+  DESKTOP,
+};
+
+constexpr EnumOption<AppIconSource> kAppIconSources[] = {
+    {AppIconSource::WINDOW, "window", "settings.options.shell.app-icon-source.window"},
+    {AppIconSource::DESKTOP, "desktop", "settings.options.shell.app-icon-source.desktop"},
+};
+
 struct ShellConfig {
   struct AnimationConfig {
     bool enabled = true;
@@ -1276,15 +1282,13 @@ struct ShellConfig {
   struct ScreenshotConfig {
     bool saveToFile = true;
     bool copyToClipboard = true;
+    bool deleteClearsClipboard = true;
     bool freezeScreen = true;
     bool confirmRegion = false;
     bool rememberLastRegion = false;
     bool showCursor = false;
     bool annotate = false;
     bool skipAnnotateOnCopySave = false;
-    bool closeOnCopy = true;
-    bool closeOnSave = true;
-    bool copyOnClose = false;
     bool pipeToCommand = false;
     std::string pipeCommand;
     std::string directory;       // empty = XDG Pictures directory
@@ -1372,6 +1376,7 @@ struct ShellConfig {
   bool settingsExpandAllGroups = false;
   bool settingsWindowTranslucent = false;
   bool showLocation = true;
+  AppIconSource appIconSource = AppIconSource::DESKTOP;
   std::optional<ColorSpec> appIconColor;
   bool launchAppsAsSystemdServices = false;
   std::string launchAppsCustomCommand;
@@ -1551,6 +1556,7 @@ struct SystemConfig {
 };
 
 struct AudioConfig {
+  std::vector<std::string> applicationVolumeSinks;
   bool colorizeIcons = false;
   bool enableOverdrive = false;
   bool enableSounds = true;
@@ -1731,7 +1737,6 @@ struct HooksConfig {
   bool operator==(const HooksConfig&) const = default;
 };
 
-std::optional<HookKind> hookKindFromKey(std::string_view key);
 std::string_view hookKindKey(HookKind kind);
 
 enum class PaletteSource : std::uint8_t {
@@ -1847,6 +1852,7 @@ struct ThemeConfig {
     std::optional<TemplateInputPathModesConfig> inputPathModes;
     std::vector<std::string> outputPaths;
     std::string outputPathDynamic;
+    std::string requiresPath;
     std::string compareTo;
     std::vector<TemplateCompareColorConfig> colorsToCompare;
     std::string preHook;
