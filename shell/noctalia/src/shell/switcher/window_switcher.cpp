@@ -108,7 +108,15 @@ namespace {
     return ThumbnailTarget{.width = width, .height = height};
   }
 
-  std::string resolveWindowIconPath(const std::string& appId, IconResolver& iconResolver, int iconSize) {
+  std::string resolveWindowIconPath(
+      const std::string& appId, const std::string& customIconName, IconResolver& iconResolver, int iconSize
+  ) {
+    if (!customIconName.empty()) {
+      if (const std::string resolved = iconResolver.resolve(customIconName, iconSize); !resolved.empty()) {
+        return resolved;
+      }
+    }
+
     if (appId.empty()) {
       return {};
     }
@@ -132,6 +140,24 @@ namespace {
     return iconResolver.resolve("application-x-executable", iconSize);
   }
 
+  void resolveWindowIcon(
+      WindowSwitcherEntry& entry, const std::string& customIconName,
+      const std::shared_ptr<const ToplevelIconPixels>& customIconPixels, IconResolver& iconResolver, int iconSize,
+      AppIconSource iconSource
+  ) {
+    if (iconSource == AppIconSource::DESKTOP) {
+      if (const auto desktopEntry = app_identity::findDesktopEntry(entry.appId, desktopEntries())) {
+        if (const auto path = iconResolver.resolve(desktopEntry->icon, iconSize); !path.empty()) {
+          entry.iconPath = path;
+          entry.iconPixels.reset();
+          return;
+        }
+      }
+    }
+    entry.iconPath = resolveWindowIconPath(entry.appId, customIconName, iconResolver, iconSize);
+    entry.iconPixels = customIconPixels;
+  }
+
   std::string resolveWindowAppLabel(const std::string& appId) {
     if (appId.empty()) {
       return {};
@@ -145,15 +171,6 @@ namespace {
 
   float shellUiScale(const ConfigService* config) noexcept {
     return config != nullptr ? config->config().accessibility.uiScale : 1.0F;
-  }
-
-  const WaylandOutput* findOutput(const WaylandConnection& wayland, wl_output* output) {
-    for (const auto& entry : wayland.outputs()) {
-      if (entry.output == output) {
-        return &entry;
-      }
-    }
-    return nullptr;
   }
 
   std::uintptr_t wlrHandleForToplevel(const ToplevelInfo& info) noexcept {
@@ -208,13 +225,9 @@ namespace {
 
   void activateWindowSwitcherEntry(CompositorPlatform& platform, const WindowSwitcherEntry& entry) {
     // Niri: foreign-toplevel activate does not reliably focus/scroll the column.
-    if (compositors::isNiri() && !entry.windowId.empty()) {
+    // Umbriel: its [input.cursor] follows_focus setting decides whether the pointer warps.
+    if ((compositors::isNiri() || compositors::isUmbriel()) && !entry.windowId.empty()) {
       platform.focusCompositorWindow(entry.windowId);
-      return;
-    }
-    // Umbriel's exact-id action preserves the switcher's pointer-warp intent without changing taskbar activation.
-    if (compositors::isUmbriel() && !entry.windowId.empty()) {
-      platform.focusCompositorWindow(entry.windowId, true);
       return;
     }
     // Prefer wlr-foreign-toplevel activate (same path as the taskbar). On Hyprland this
@@ -307,7 +320,7 @@ namespace {
 
   WindowSwitcherEntry makeEntryFromToplevel(
       const CompositorPlatform& platform, IconResolver& iconResolver, int iconSize, const std::string& appId,
-      const ToplevelInfo& info
+      const ToplevelInfo& info, AppIconSource iconSource
   ) {
     WindowSwitcherEntry entry;
     if (const auto windowId = windowIdForToplevelInfo(platform, info); windowId.has_value()) {
@@ -319,7 +332,7 @@ namespace {
     entry.appId = info.appId.empty() ? appId : info.appId;
     entry.appLabel = resolveWindowAppLabel(entry.appId);
     entry.title = info.title.empty() ? entry.appLabel : info.title;
-    entry.iconPath = resolveWindowIconPath(entry.appId, iconResolver, iconSize);
+    resolveWindowIcon(entry, info.iconName, info.iconPixels, iconResolver, iconSize, iconSource);
     return entry;
   }
 
@@ -335,7 +348,7 @@ namespace {
 
   WindowSwitcherEntry makeEntryFromAssignment(
       const CompositorPlatform& platform, IconResolver& iconResolver, int iconSize,
-      const WorkspaceWindowAssignment& assignment
+      const WorkspaceWindowAssignment& assignment, AppIconSource iconSource
   ) {
     WindowSwitcherEntry entry;
     if (!toplevel_identity::isWlr(assignment.windowId)) {
@@ -345,7 +358,7 @@ namespace {
     entry.minimizeState = assignment.minimizeState;
     entry.appLabel = resolveWindowAppLabel(entry.appId);
     entry.title = !assignment.title.empty() ? assignment.title : entry.appLabel;
-    entry.iconPath = resolveWindowIconPath(entry.appId, iconResolver, iconSize);
+    resolveWindowIcon(entry, assignment.iconName, assignment.iconPixels, iconResolver, iconSize, iconSource);
     entry.closeHandle = resolveCloseHandle(platform, entry.windowId, entry.appId, entry.title);
     entry.captureHandle = resolveCaptureHandle(platform.foreignToplevels(), entry.appId, entry.title);
     return entry;
@@ -487,7 +500,7 @@ namespace {
   void buildWindowEntries(
       const CompositorPlatform& platform, const WaylandConnection& wayland, IconResolver& iconResolver, int iconSize,
       wl_output* outputFilter, std::vector<WindowSwitcherEntry>& out, const std::string& focusedKey,
-      const std::deque<std::string>* mruKeys, bool currentWorkspaceOnly
+      const std::deque<std::string>* mruKeys, bool currentWorkspaceOnly, AppIconSource iconSource
   ) {
     bool membershipFilterApplied = false;
     const std::vector<WorkspaceWindowAssignment> assignments =
@@ -533,7 +546,7 @@ namespace {
 
     for (const auto& [key, assignment] : assignmentByIdentity) {
       WindowSwitcherCandidate candidate;
-      candidate.entry = makeEntryFromAssignment(platform, iconResolver, iconSize, assignment);
+      candidate.entry = makeEntryFromAssignment(platform, iconResolver, iconSize, assignment, iconSource);
       candidate.workspaceKey = assignment.workspaceKey;
       candidate.sortX = assignment.x;
       candidate.sortY = assignment.y;
@@ -561,7 +574,7 @@ namespace {
         continue;
       }
       WindowSwitcherCandidate candidate;
-      candidate.entry = makeEntryFromToplevel(platform, iconResolver, iconSize, info.appId, info);
+      candidate.entry = makeEntryFromToplevel(platform, iconResolver, iconSize, info.appId, info, iconSource);
       // wlr toplevels carry no ext handle; only a unique exact app id + title match is trusted.
       if (candidate.entry.captureHandle == 0 && !info.title.empty()) {
         const std::string idLower = StringUtils::toLower(info.appId);
@@ -763,7 +776,7 @@ void WindowSwitcher::onOutputChange() {
     return;
   }
   if (m_instance != nullptr && m_output != nullptr) {
-    const auto* out = findOutput(*m_wayland, m_output);
+    const auto* out = m_wayland->findOutputByWl(m_output);
     if (out == nullptr) {
       hide();
       return;
@@ -1015,7 +1028,8 @@ void WindowSwitcher::refreshWindows() {
   }
   buildWindowEntries(
       *m_platform, *m_wayland, m_iconResolver, iconSize, allOutputs ? nullptr : m_output, m_windows,
-      currentFocusedWindowKey(*m_platform), mruEnabled() ? &m_mruKeys : nullptr, currentWorkspaceOnly
+      currentFocusedWindowKey(*m_platform), mruEnabled() ? &m_mruKeys : nullptr, currentWorkspaceOnly,
+      m_config != nullptr ? m_config->config().shell.appIconSource : AppIconSource::DESKTOP
   );
 
   for (auto& entry : m_windows) {
@@ -1045,7 +1059,7 @@ std::optional<ThumbnailTarget> WindowSwitcher::currentThumbnailTarget() const {
   if (m_wayland == nullptr) {
     return std::nullopt;
   }
-  const auto* output = findOutput(*m_wayland, m_output);
+  const auto* output = m_wayland->findOutputByWl(m_output);
   if (output == nullptr || !output->hasUsableGeometry()) {
     return std::nullopt;
   }
@@ -1165,13 +1179,15 @@ void WindowSwitcher::captureNextThumbnail() {
                 entry.thumbnailTargetWidth = target.width;
               }
             }
+          }
+          m_inFlightThumbnailKey.clear();
+          captureNextThumbnail();
+          if (m_active) {
             if (m_instance != nullptr) {
               m_instance->contentSyncPending = true;
             }
             requestSceneUpdate();
           }
-          m_inFlightThumbnailKey.clear();
-          captureNextThumbnail();
         }
     );
     return;
@@ -1377,6 +1393,14 @@ void WindowSwitcher::syncSelection(bool animate) {
 
   std::vector<CardTransition> transitions;
   transitions.reserve(m_instance->tiles.size());
+  std::unordered_set<std::string_view> pendingThumbnailKeys;
+  pendingThumbnailKeys.reserve(m_thumbnailQueue.size() + 1);
+  if (!m_inFlightThumbnailKey.empty()) {
+    pendingThumbnailKeys.insert(m_inFlightThumbnailKey);
+  }
+  for (const auto& request : m_thumbnailQueue) {
+    pendingThumbnailKeys.insert(request.windowKey);
+  }
   for (std::size_t windowIndex = 0; windowIndex < m_instance->tiles.size(); ++windowIndex) {
     WindowSwitcherTile* tile = m_instance->tiles[windowIndex];
     if (tile == nullptr) {
@@ -1394,8 +1418,8 @@ void WindowSwitcher::syncSelection(bool animate) {
 
     if (target.visible) {
       tile->bind(
-          renderer, m_windows[windowIndex], target.depth, target.showCaption, target.wideCaption, target.iconPlacement,
-          target.closePlacement
+          renderer, m_windows[windowIndex], pendingThumbnailKeys.contains(identityKeyForEntry(m_windows[windowIndex])),
+          target.depth, target.showCaption, target.wideCaption, target.iconPlacement, target.closePlacement
       );
       tile->setCardSize(target.width, target.height);
       tile->setZIndex(target.zIndex);
@@ -1802,7 +1826,7 @@ void WindowSwitcher::ensureSurface() {
   if (m_wayland == nullptr || m_renderContext == nullptr || m_output == nullptr) {
     return;
   }
-  const auto* output = findOutput(*m_wayland, m_output);
+  const auto* output = m_wayland->findOutputByWl(m_output);
   if (output == nullptr || !output->hasUsableGeometry()) {
     return;
   }
@@ -1998,10 +2022,10 @@ void WindowSwitcher::positionPanel(Instance& instance, float screenW, float scre
     float right = 0.0F;
     float bottom = 0.0F;
     Node::transformedBounds(instance.panelBackground, left, top, right, bottom);
-    const int blurX = static_cast<int>(std::floor(left));
-    const int blurY = static_cast<int>(std::floor(top));
-    const int blurW = std::max(1, static_cast<int>(std::ceil(right) - std::floor(left)));
-    const int blurH = std::max(1, static_cast<int>(std::ceil(bottom) - std::floor(top)));
+    const int blurX = static_cast<int>(std::lround(left));
+    const int blurY = static_cast<int>(std::lround(top));
+    const int blurW = std::max(1, static_cast<int>(std::lround(right)) - blurX);
+    const int blurH = std::max(1, static_cast<int>(std::lround(bottom)) - blurY);
     auto strips =
         Surface::tessellateRoundedRect(blurX, blurY, blurW, blurH, Style::scaledRadiusXl(instance.uiLayoutScale));
     blurRects.insert(blurRects.end(), strips.begin(), strips.end());
@@ -2015,10 +2039,10 @@ void WindowSwitcher::positionPanel(Instance& instance, float screenW, float scre
     float right = 0.0F;
     float bottom = 0.0F;
     Node::transformedBounds(tile, left, top, right, bottom);
-    const int blurX = static_cast<int>(std::floor(left));
-    const int blurY = static_cast<int>(std::floor(top));
-    const int blurW = std::max(1, static_cast<int>(std::ceil(right) - std::floor(left)));
-    const int blurH = std::max(1, static_cast<int>(std::ceil(bottom) - std::floor(top)));
+    const int blurX = static_cast<int>(std::lround(left));
+    const int blurY = static_cast<int>(std::lround(top));
+    const int blurW = std::max(1, static_cast<int>(std::lround(right)) - blurX);
+    const int blurH = std::max(1, static_cast<int>(std::lround(bottom)) - blurY);
     if (layout.grid
         && (blurX >= viewport.x + viewport.width
             || blurY >= viewport.y + viewport.height
@@ -2048,10 +2072,10 @@ void WindowSwitcher::positionPanel(Instance& instance, float screenW, float scre
     float right = 0.0F;
     float bottom = 0.0F;
     Node::transformedBounds(instance.countBackground, left, top, right, bottom);
-    const int blurX = static_cast<int>(std::floor(left));
-    const int blurY = static_cast<int>(std::floor(top));
-    const int blurW = std::max(1, static_cast<int>(std::ceil(right) - std::floor(left)));
-    const int blurH = std::max(1, static_cast<int>(std::ceil(bottom) - std::floor(top)));
+    const int blurX = static_cast<int>(std::lround(left));
+    const int blurY = static_cast<int>(std::lround(top));
+    const int blurW = std::max(1, static_cast<int>(std::lround(right)) - blurX);
+    const int blurH = std::max(1, static_cast<int>(std::lround(bottom)) - blurY);
     auto strips = Surface::tessellateRoundedRect(blurX, blurY, blurW, blurH, Style::scaledRadiusMd(scale));
     blurRects.insert(blurRects.end(), strips.begin(), strips.end());
   }
@@ -2113,7 +2137,7 @@ void WindowSwitcher::buildScene(Instance& instance, std::uint32_t width, std::ui
 
   input->addChild(
       ui::box({
-          .fill = colorSpecFromRole(ColorRole::Shadow),
+          .fill = colorSpecFromRole(ColorRole::Scrim),
           .width = w,
           .height = h,
           .opacity = Style::windowSwitcherDimOpacity,

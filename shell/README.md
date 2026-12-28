@@ -13,19 +13,19 @@ housing the **Noctalia fork** (vendored) plus our own **Kinetic Settings** modul
 ## Upstream sync (Noctalia)
 
 The subtree is tracked with a squashed history from upstream. The currently
-vendored version is **Noctalia 5.6.0** (see `noctalia/VERSION`).
+vendored version is **Noctalia 5.8.0** (see `noctalia/VERSION`).
 
 ### Pulling a release tag
 
 Local KWin tags (`v5.0.0`, `v5.1.0`, ...) shadow Noctalia's release tags, which
-use the same `v5.x` scheme. A plain `git subtree pull ... noctalia-upstream v5.6.0`
+use the same `v5.x` scheme. A plain `git subtree pull ... noctalia-upstream v5.8.0`
 therefore resolves to *our* tag, not upstream's. Fetch the Noctalia tag into a
 namespaced ref first, then pull with `.` as the repository so subtree resolves
 that local ref:
 
 ```sh
-git fetch --no-tags noctalia-upstream refs/tags/v5.6.0:refs/remotes/noctalia-upstream/v5.6.0
-git subtree pull --prefix=shell/noctalia . refs/remotes/noctalia-upstream/v5.6.0 --squash
+git fetch --no-tags noctalia-upstream refs/tags/v5.8.0:refs/remotes/noctalia-upstream/v5.8.0
+git subtree pull --prefix=shell/noctalia . refs/remotes/noctalia-upstream/v5.8.0 --squash
 ```
 
 ### Pulling `main`
