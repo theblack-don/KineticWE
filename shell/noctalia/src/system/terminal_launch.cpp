@@ -88,7 +88,7 @@ namespace {
     // actually launches Terminal=true desktop entries. Falls through when the
     // configured command is missing or not executable.
     if (const std::string configured = terminal_launch::configuredTerminal(); !configured.empty()) {
-      std::vector<std::string> terminal = tokenize(configured);
+      std::vector<std::string> terminal = StringUtils::splitExecWords(configured, /*doubleQuoteEscapes=*/false);
       if (!terminal.empty() && isExecutableOnPath(terminal.front())) {
         return terminal;
       }
