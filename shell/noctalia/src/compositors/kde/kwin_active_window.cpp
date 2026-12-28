@@ -336,9 +336,6 @@ namespace compositors::kde {
     std::unordered_set<std::string> seen;
     ids.reserve(m_trackedWindows.size());
     for (const auto& window : m_trackedWindows) {
-      if (!outputName.empty() && !window.outputName.empty() && window.outputName != outputName) {
-        continue;
-      }
       if (window.appId.empty()
           || isNoctaliaShellSurface(window.appId, window.title)
           || !windowOnOutput(window.outputName, outputName)

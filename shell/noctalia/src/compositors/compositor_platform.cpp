@@ -962,7 +962,7 @@ std::vector<ToplevelInfo> CompositorPlatform::windowsForApp(
   if (compositors::isKde() && m_kwinActiveWindow != nullptr && m_kwinActiveWindow->isAvailable()) {
     const std::string outputName = connectorNameForOutput(outputFilter);
     const auto kdeWindows = m_kwinActiveWindow->windowsForApp(idLower, wmClassLower, outputName);
-    if (!kdeWindows.empty() || !outputName.empty()) {
+    if (!kdeWindows.empty()) {
       return kdeWindows;
     }
   }

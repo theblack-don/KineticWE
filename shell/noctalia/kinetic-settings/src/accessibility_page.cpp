@@ -921,9 +921,9 @@ std::unique_ptr<Node> AccessibilityPage::buildCategoryList(float scale, const Ca
     list->addChild(ui::button({
         .text = std::string(categoryTitle(category)),
         .fontSize = Style::fontSizeCaption * scale,
+        .selected = selected,
         .contentAlign = ButtonContentAlign::Start,
         .variant = ButtonVariant::Tab,
-        .selected = selected,
         .minHeight = Style::controlHeight * scale,
         .paddingV = Style::spaceXs * scale,
         .paddingH = Style::spaceMd * scale,
