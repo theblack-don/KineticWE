@@ -1095,6 +1095,13 @@ void Workspace::initShortcuts()
             m_tilingController->switchPresetColumnWidth();
         }
     }, true);
+    // Emerge layout: scroll the strip so the active column is centred, within
+    // the scroll mode's limits.
+    initShortcut("Tiling Center Column", i18n("Tiling Emerge: Center Column"), Qt::META | Qt::Key_H, [this]() {
+        if (m_tilingController) {
+            m_tilingController->centerColumn();
+        }
+    }, true);
     initShortcut("Tiling Toggle Floating", i18n("Tiling Toggle Floating"), Qt::META | Qt::Key_V, [this]() {
         if (m_tilingController) {
             m_tilingController->toggleFloating();

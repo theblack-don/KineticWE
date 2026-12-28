@@ -132,6 +132,12 @@ public:
 
     void addWindowFilter(std::function<bool(Window *)> filter);
     bool shouldHideWindow(Window *window) const;
+    /**
+     * Returns the output this view renders in full, or null if the view covers
+     * anything else (a region, the whole desktop). Windows confined to another
+     * output are neither painted nor repainted in such a view.
+     */
+    LogicalOutput *confinementOutput() const;
 
 protected:
     Scene *m_scene;

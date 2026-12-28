@@ -398,59 +398,6 @@ void EmergeLayoutEngine::parkColumnSideways(int columnIndex, qreal parkMainPos, 
     }
 }
 
-bool EmergeLayoutEngine::mainOverhangHitsOtherOutput(bool leading, qreal mainPos, qreal mainExtent) const
-{
-    if (!m_root) {
-        return false;
-    }
-    LogicalOutput *self = m_root->manager()->output();
-    if (!self) {
-        return false;
-    }
-    const RectF area = workspace()->clientArea(MaximizeArea, self);
-    if (area.width() <= 0.0 || area.height() <= 0.0) {
-        return false;
-    }
-
-    // Probe only the overhang band, across the full cross axis: an output that
-    // touches this one along the other axis cannot be reached by the overhang.
-    const bool horizontal = m_axis == Qt::Horizontal;
-    const qreal mainStart = horizontal ? area.x() : area.y();
-    const qreal mainSize = horizontal ? area.width() : area.height();
-    qreal bandStart = 0.0;
-    qreal bandExtent = 0.0;
-    if (leading) {
-        if (mainPos >= 0.0) {
-            return false;
-        }
-        bandStart = mainStart + mainPos * mainSize;
-        bandExtent = -mainPos * mainSize;
-    } else {
-        if (mainPos + mainExtent <= 1.0) {
-            return false;
-        }
-        bandStart = mainStart + mainSize;
-        bandExtent = (mainPos + mainExtent - 1.0) * mainSize;
-    }
-    if (bandExtent <= 0.0) {
-        return false;
-    }
-    const RectF band = horizontal
-        ? RectF(bandStart, area.y(), bandExtent, area.height())
-        : RectF(area.x(), bandStart, area.width(), bandExtent);
-
-    const auto outputs = workspace()->outputs();
-    for (LogicalOutput *output : outputs) {
-        if (!output || output == self) {
-            continue;
-        }
-        if (output->geometryF().intersects(band)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void EmergeLayoutEngine::setTileRect(CustomTile *leaf, qreal mainPos, qreal crossPos, qreal mainExtent,
                                      qreal crossExtent, int unionBottom)
 {
@@ -469,47 +416,10 @@ void EmergeLayoutEngine::setTileRect(CustomTile *leaf, qreal mainPos, qreal cros
         return;
     }
 
-    // Partially visible: the cross axis is left alone so stacked tiles keep
-    // their shares. With EmergeKeepWindowSize the tile keeps its true main rect
-    // and slides off the output, clipped at the screen edge; only an overhang
-    // whose band would reach another output is cropped, on that side alone.
-    qreal pos = mainPos;
-    qreal extent = mainExtent;
-    bool croppedForOutput = false;
-    if (!m_keepWindowSize) {
-        // Historical behaviour: crop both overhangs to the visible part.
-        if (pos < 0.0) {
-            extent += pos; // pos is negative — drop the off-screen overhang
-            pos = 0.0;
-        }
-        if (pos + extent > 1.0) {
-            extent = 1.0 - pos;
-        }
-    } else {
-        if (pos < 0.0 && mainOverhangHitsOtherOutput(true, mainPos, mainExtent)) {
-            extent += pos;
-            pos = 0.0;
-            croppedForOutput = true;
-        }
-        if (pos + extent > 1.0 && mainOverhangHitsOtherOutput(false, pos, extent)) {
-            extent = 1.0 - pos;
-            croppedForOutput = true;
-        }
-    }
-    extent = qBound(MinColumnExtent, extent, qreal(1.0));
-
-    // setRelativeGeometry() widens a too-narrow tile to the tile minimum, which
-    // would push the sliver back across the cut edge; park it instead.
-    if (croppedForOutput) {
-        const qreal minMain = m_axis == Qt::Horizontal ? leaf->minimumSize().width()
-                                                       : leaf->minimumSize().height();
-        if (extent < minMain) {
-            parkTile(leaf, mainExtent, crossExtent, unionBottom);
-            return;
-        }
-    }
-
-    leaf->setRelativeGeometry(makeRect(pos, crossPos, extent, crossExtent));
+    // Partially visible: keep the tile's real position and size. The overhang
+    // is not drawn on the neighbouring output because the window is confined
+    // to this output (Window::tiledOutput), so no cropping is needed here.
+    leaf->setRelativeGeometry(makeRect(mainPos, crossPos, mainExtent, crossExtent));
 }
 
 bool EmergeLayoutEngine::isKweriPolicy() const
@@ -2136,6 +2046,21 @@ void EmergeLayoutEngine::switchPresetColumnWidth()
     reflow();
 }
 
+void EmergeLayoutEngine::centerColumn()
+{
+    if (m_activeColumnIdx < 0 || m_activeColumnIdx >= m_columns.size()) {
+        return;
+    }
+    // Scroll the whole strip so the active column sits in the middle. The
+    // clamp keeps the scroll mode's limits, so edge modes still pin the first
+    // and last columns to the viewport edge.
+    m_viewAnchor = columnStripPos(m_activeColumnIdx) - clampViewOffset(centeredOffsetFor(m_activeColumnIdx));
+    // An explicit view change drops any pending return target, like
+    // setActiveColumn().
+    m_returnTo = {};
+    reflow();
+}
+
 void EmergeLayoutEngine::adjustColumnRatio(qreal delta)
 {
     if (m_activeColumnIdx < 0 || m_activeColumnIdx >= m_columns.size() || qFuzzyIsNull(delta)) {
@@ -2763,15 +2688,6 @@ void EmergeLayoutEngine::setEmergeTabbedByDefault(bool enabled)
         return;
     }
     m_tabbedByDefault = enabled;
-    reflow();
-}
-
-void EmergeLayoutEngine::setEmergeKeepWindowSize(bool enabled)
-{
-    if (m_keepWindowSize == enabled) {
-        return;
-    }
-    m_keepWindowSize = enabled;
     reflow();
 }
 

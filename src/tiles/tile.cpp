@@ -47,6 +47,13 @@ Tile::~Tile()
     }
 
     if (m_tiling->tearingDown()) {
+        if (m_allowOffscreen) {
+            for (Window *window : std::as_const(m_windows)) {
+                if (window->tiledOutput() == m_tiling->output()) {
+                    window->setTiledOutput(nullptr);
+                }
+            }
+        }
         return;
     }
 
@@ -227,7 +234,14 @@ bool Tile::allowOffscreen() const
 
 void Tile::setAllowOffscreen(bool allow)
 {
+    if (m_allowOffscreen == allow) {
+        return;
+    }
     m_allowOffscreen = allow;
+    // The flag may change while windows are already managed.
+    for (Window *window : std::as_const(m_windows)) {
+        window->setTiledOutput(allow ? m_tiling->output() : nullptr);
+    }
 }
 
 bool Tile::peeked() const
@@ -525,6 +539,11 @@ void Tile::add(Window *window)
 {
     Q_ASSERT(!m_windows.contains(window));
     m_windows.append(window);
+    // Confine windows of scrolling (offscreen) tiles to this output, so they
+    // are not painted on or hit-tested from neighbouring outputs.
+    if (m_allowOffscreen) {
+        window->setTiledOutput(m_tiling->output());
+    }
 
     Q_EMIT windowAdded(window);
     Q_EMIT windowsChanged();
@@ -534,6 +553,10 @@ bool Tile::remove(Window *window)
 {
     if (!m_windows.removeOne(window)) {
         return false;
+    }
+    // The window may already be tiled on another output; keep that confinement.
+    if (m_allowOffscreen && window->tiledOutput() == m_tiling->output()) {
+        window->setTiledOutput(nullptr);
     }
 
     Q_EMIT windowRemoved(window);

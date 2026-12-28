@@ -68,7 +68,6 @@ private Q_SLOTS:
     void testLoneVisibleNormalFills();
     void testStraddlerKeepsWidthOnFocus();
     void testVerticalStraddlerKeepsHeight();
-    void testKeepWindowSizeDisabledCrops();
     // Keep the multi-output cases last: the second output persists for the rest
     // of the process once configured.
     void testSecondOutputNoBleed();
@@ -149,7 +148,6 @@ void TilingEmergeTest::init()
     engine->setEmergeCenterGridWhenFits(false);
     engine->setEmergeAlwaysCenterSingleColumn(false);
     engine->setEmergeTabbedByDefault(false);
-    engine->setEmergeKeepWindowSize(true);
     // Compiled-in default is true; these tests opt out for deterministic parking.
     engine->setEmergeParkSideways(false);
     engine->setEmergePeek(false);
@@ -1124,33 +1122,6 @@ void TilingEmergeTest::testVerticalStraddlerKeepsHeight()
              qPrintable(QStringLiteral("w1 tile height %1").arg(firstTile->relativeGeometry().height())));
 }
 
-void TilingEmergeTest::testKeepWindowSizeDisabledCrops()
-{
-    EmergeLayoutEngine *engine = emergeEngine();
-    QVERIFY(engine);
-    engine->setEmergeKeepWindowSize(false);
-    engine->setEmergeColumnPolicy(1);
-    engine->setEmergeScrollMode(1);
-    engine->setEmergeDefaultColumnWidth(0.75);
-
-    createTiledWindow(&m_surface, &m_shellSurface, &m_window);
-    createTiledWindow(&m_surface2, &m_shellSurface2, &m_window2);
-
-    // With the setting off the leading straddler is cropped to the visible
-    // part at the output edge, like before the setting existed. The tile
-    // minimum (0.15 of the output) floors the 0.125 visible part.
-    verifyView(engine, 0.625, "centred second");
-    const QRectF first = m_window->moveResizeGeometry();
-    QVERIFY2(qAbs(first.x()) < 1.0,
-             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
-    QVERIFY2(first.width() < 960.0,
-             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
-    QVERIFY2(first.width() <= 192.0 + 1.0,
-             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
-    QVERIFY2(first.x() + first.width() <= 1280.0,
-             qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(first))));
-}
-
 void TilingEmergeTest::testSecondOutputNoBleed()
 {
     Test::setOutputConfig({
@@ -1197,24 +1168,38 @@ void TilingEmergeTest::testSecondOutputNoBleed()
     createTiledWindow(&m_surface3, &m_shellSurface3, &m_window3);
 
     // Centring the first column produces a negative offset; the second column
-    // straddles the right edge toward the second output, so only that overhang
-    // is cropped. The third is parked.
+    // straddles the right edge and the third is parked. The straddler keeps its
+    // real width: it is confined to the first output via tiledOutput() rather
+    // than cropped, so its overhang is never painted on the second output.
     engine->focusColumn(0);
     verifyView(engine, -0.25, "centred first");
-    QVERIFY2(rectNear(m_window2->moveResizeGeometry(), 960, 0, 320, 1024),
-             qPrintable(QStringLiteral("w2 geometry %1").arg(geomStr(m_window2->moveResizeGeometry()))));
+
+    for (Window *window : {m_window, m_window2, m_window3}) {
+        QCOMPARE(window->tiledOutput(), m_output);
+    }
+
+    const RectF firstGeom = m_window->moveResizeGeometry();
+    const RectF straddleGeom = m_window2->moveResizeGeometry();
+    QVERIFY2(straddleGeom.intersects(secondGeometry),
+             qPrintable(QStringLiteral("geometry %1 does not straddle the edge").arg(geomStr(straddleGeom))));
+    QVERIFY2(qAbs(straddleGeom.width() - firstGeom.width()) <= 1.0,
+             qPrintable(QStringLiteral("straddling geometry %1 was cropped (first column %2)")
+                            .arg(geomStr(straddleGeom), geomStr(firstGeom))));
+
+    // The fully off-view column is parked away from every output.
+    QVERIFY2(!m_window3->moveResizeGeometry().intersects(secondGeometry),
+             qPrintable(QStringLiteral("geometry %1 bleeds onto the second output")
+                            .arg(geomStr(m_window3->moveResizeGeometry()))));
 
     // Focusing the middle column puts the first over the left edge. No output
-    // sits on that side, so it keeps its true width off-screen.
+    // sits on that side, so it keeps its true width off-screen and stays
+    // confined to its own output.
     engine->focusColumn(1);
     verifyView(engine, 0.25, "centred middle");
     QVERIFY2(rectNear(m_window->moveResizeGeometry(), -320, 0, 640, 1024),
              qPrintable(QStringLiteral("w1 geometry %1").arg(geomStr(m_window->moveResizeGeometry()))));
-
     for (Window *window : {m_window, m_window2, m_window3}) {
-        QVERIFY2(!window->moveResizeGeometry().intersects(secondGeometry),
-                 qPrintable(QStringLiteral("geometry %1 bleeds onto the second output")
-                                .arg(geomStr(window->moveResizeGeometry()))));
+        QCOMPARE(window->tiledOutput(), m_output);
     }
 }
 

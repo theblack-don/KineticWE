@@ -3677,7 +3677,7 @@ void X11Window::maximize(MaximizeMode mode, const RectF &restore)
             if (info->fullscreenMonitors().isSet()) {
                 restore = fullscreenMonitorsArea(info->fullscreenMonitors());
             } else {
-                restore = workspace()->clientArea(FullScreenArea, this, moveResizeOutput());
+                restore = workspace()->clientArea(FullScreenArea, this, tiledOutput() ? tiledOutput() : moveResizeOutput());
             }
         } else if (isInteractiveMove()) {
             const QPointF anchor = interactiveMoveResizeAnchor();
@@ -3750,7 +3750,8 @@ void X11Window::setFullScreen(bool set)
         if (info->fullscreenMonitors().isSet()) {
             moveResize(fullscreenMonitorsArea(info->fullscreenMonitors()));
         } else {
-            moveResize(workspace()->clientArea(FullScreenArea, this, moveResizeOutput()));
+            // A window confined by a scrolling layout fullscreens on its own output.
+            moveResize(workspace()->clientArea(FullScreenArea, this, tiledOutput() ? tiledOutput() : moveResizeOutput()));
         }
     } else {
         Q_ASSERT(!fullscreenGeometryRestore().isNull());
@@ -4321,6 +4322,9 @@ void X11Window::setShortcutInternal()
 
 bool X11Window::hitTest(const QPointF &point) const
 {
+    if (isOutsideTiledOutput(point)) {
+        return false;
+    }
     if (isDecorated()) {
         if (m_decoration.inputRegion.contains(mapToFrame(point))) {
             return true;

@@ -118,6 +118,12 @@ public:
     void switchPresetColumnWidth();
 
     /**
+     * Emerge layout: scroll the strip so the active column is centred, within
+     * the scroll mode's limits. No-op for layouts without an Emerge strip.
+     */
+    void centerColumn();
+
+    /**
      * Per-tile resize actions. Routes to the active window's layout engine
      * and asks it to grow (@p grow == true) or shrink the active leaf along
      * the given @p axis. The delta is m_resizeStep (configurable via kwinrc).
@@ -275,6 +281,8 @@ private:
     void applyMaxColumnsToEngines();
     /** Push the Emerge strip settings to every live Emerge engine. */
     void applyEmergeSettingsToEngines();
+    /** Reflow every live Emerge engine, e.g. after the output layout changed. */
+    void reflowEmergeEngines();
     /** Apply the cached Emerge settings to one engine. */
     void configureEmergeEngine(EmergeLayoutEngine *engine);
     void addWindowToLayout(Window *window, LogicalOutput *output, VirtualDesktop *desktop);
@@ -388,9 +396,6 @@ private:
     bool m_emergeCenterGridWhenFits = false;
     bool m_emergeAlwaysCenterSingleColumn = false;
     bool m_emergeTabbedByDefault = false;
-    // Keep partially visible columns at their true size and let them slide off
-    // the output instead of cropping them to the visible part.
-    bool m_emergeKeepWindowSize = true;
     QStringList m_enabledLayouts;
     BorderMode m_borderMode = BorderMode::None;
     qreal m_borderThickness = 2.0;
