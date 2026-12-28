@@ -23,8 +23,8 @@
 # ===========================================================================
 
 Name:           kineticwe
-Version:        0.2.2
-Release:        2%{?dist}
+Version:        0.2.3
+Release:        1%{?dist}
 Summary:        Tiling KWin Wayland compositor
 
 License:        GPL-2.0-or-later AND LGPL-2.0-or-later AND MIT AND BSD-3-Clause AND CC0-1.0
@@ -561,6 +561,12 @@ echo
 %{_datadir}/polkit-1/actions/org.noctalia.greeter.apply-appearance.policy
 
 %changelog
+* Mon Dec 28 2026 LGL <lgl@localhost> - 0.2.3-1
+- Sync the vendored Noctalia shell to 5.8.0.
+- Add the Emerge scrolling layout and the Center Column shortcut (Meta+H).
+- Confine Emerge scrolling-layout windows to their output; fix the tiled-output crash and direct scanout identity.
+- Fix Kinetic Settings initialization and the terminal launch tokenizer.
+
 * Sat Dec 12 2026 LGL <lgl@localhost> - 0.2.2-2
 - Rebuild against Qt 6.12.1 (Qt private API ABI).
 
