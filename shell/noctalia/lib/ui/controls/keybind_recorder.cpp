@@ -391,9 +391,6 @@ void KeybindRecorder::refreshLabel() {
       if ((preview.modifiers & KeyMod::Shift) != 0) {
         text += "Shift + ";
       }
-      if ((preview.modifiers & KeyMod::Super) != 0) {
-        text += "Super + ";
-      }
       text += "…";
       m_label->setText(text);
     } else {
