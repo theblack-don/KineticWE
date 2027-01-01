@@ -705,6 +705,35 @@ void NotificationToast::onOutputChange() {
   requestLayout();
 }
 
+void NotificationToast::setSessionLocked(bool locked) {
+  if (m_sessionLocked == locked) {
+    return;
+  }
+  m_sessionLocked = locked;
+  if (!locked) {
+    kLog.debug("notification toast: session unlocked");
+    return;
+  }
+
+  kLog.debug("notification toast: session locked, keeping notifications in history");
+  m_pendingAdds.clear();
+  for (const auto& entry : m_entries) {
+    if (entry.rawTimeoutMs <= 0 || m_notifications == nullptr) {
+      continue;
+    }
+    if (hasPlacement(entry) && !entry.hovered) {
+      continue;
+    }
+    const float remaining = std::clamp(entry.remainingProgress, 0.0F, 1.0F);
+    const int32_t remainingMs =
+        std::max<int32_t>(0, static_cast<int32_t>(std::ceil(static_cast<float>(entry.displayDurationMs) * remaining)));
+    m_notifications->resumeExpiry(entry.notificationId, remainingMs);
+  }
+  if (!m_entries.empty()) {
+    hideSurfaces();
+  }
+}
+
 void NotificationToast::hideDndSuppressed() {
   std::erase_if(m_pendingAdds, [](const Notification& pending) {
     return pending.dndPolicy == NotificationDndPolicy::Respect;
@@ -752,6 +781,9 @@ void NotificationToast::requestRedraw() {
 void NotificationToast::onNotificationEvent(const Notification& n, NotificationEvent event) {
   switch (event) {
   case NotificationEvent::Added:
+    if (m_sessionLocked) {
+      break;
+    }
     if (m_notifications != nullptr
         && m_notifications->doNotDisturb()
         && n.dndPolicy == NotificationDndPolicy::Respect) {
@@ -987,6 +1019,10 @@ void NotificationToast::schedulePendingAdds() {
 
 void NotificationToast::flushPendingAdds() {
   m_pendingAddsScheduled = false;
+  if (m_sessionLocked) {
+    m_pendingAdds.clear();
+    return;
+  }
   if (m_pendingAdds.empty()) {
     return;
   }
@@ -1001,6 +1037,9 @@ void NotificationToast::flushPendingAdds() {
 }
 
 void NotificationToast::addPopup(const Notification& n) {
+  if (m_sessionLocked) {
+    return;
+  }
   for (const auto& entry : m_entries) {
     if (entry.notificationId == n.id) {
       return;
@@ -2317,7 +2356,7 @@ uint32_t NotificationToast::surfaceHeightForOutput(wl_output* output) const {
 // --- Surface lifecycle ---
 
 void NotificationToast::ensureSurfaces() {
-  if (m_wayland == nullptr || m_renderContext == nullptr || m_config == nullptr) {
+  if (m_sessionLocked || m_wayland == nullptr || m_renderContext == nullptr || m_config == nullptr) {
     return;
   }
 

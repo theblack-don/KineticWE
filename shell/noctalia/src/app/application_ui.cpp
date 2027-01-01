@@ -397,6 +397,7 @@ void Application::initLockScreenAndSession() {
         syncLockScreenDoNotDisturb();
         m_idleManager.setSessionLocked(true);
         m_screenTimeService.setSessionLocked(true);
+        m_notificationToast.setSessionLocked(true);
         m_hookManager.fire(HookKind::SessionLocked);
         if (m_logindService != nullptr) {
           m_logindService->setSessionLockedHint(true);
@@ -411,6 +412,7 @@ void Application::initLockScreenAndSession() {
         syncLockScreenDoNotDisturb();
         m_idleManager.setSessionLocked(false);
         m_screenTimeService.setSessionLocked(false);
+        m_notificationToast.setSessionLocked(false);
         m_hookManager.fire(HookKind::SessionUnlocked);
         releaseSleepDelayInhibitIfPending();
         requestAllSurfacesRedraw();
@@ -840,6 +842,7 @@ void Application::initNotificationAndOsd() {
   m_notificationToast.initialize(
       m_wayland, m_compositorPlatform, &m_configService, &m_notificationManager, &m_renderContext, &m_httpClient
   );
+  m_notificationToast.setSessionLocked(m_lockScreen.isActive());
   m_configService.addReloadCallback([this] { m_notificationToast.onConfigReload(); });
   auto applyNotificationFilterConfig = [this] {
     m_notificationManager.setFilters(m_configService.config().notification.filters);

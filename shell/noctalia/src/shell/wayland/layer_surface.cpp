@@ -64,6 +64,7 @@ LayerSurface::LayerSurface(WaylandConnection& connection, LayerSurfaceConfig con
 }
 
 LayerSurface::~LayerSurface() {
+  cancelRemapDrain();
   m_layerShell.unregisterSurface(m_surface);
   m_connection.unregisterSurface(m_surface);
   if (m_layerSurface != nullptr) {
@@ -137,7 +138,52 @@ bool LayerSurface::initialize(wl_output* output) {
   return true;
 }
 
+void LayerSurface::unmap() {
+  cancelRemapDrain();
+  Surface::unmap();
+}
+
+void LayerSurface::cancelRemapDrain() {
+  if (m_remapDrain == nullptr) {
+    return;
+  }
+  wl_callback_destroy(m_remapDrain);
+  m_remapDrain = nullptr;
+}
+
 bool LayerSurface::remap() {
+  if (m_surface == nullptr || m_layerSurface == nullptr) {
+    return false;
+  }
+  if (isRunning() || m_remapDrain != nullptr) {
+    return true;
+  }
+
+  if (needsConfigureOnRemap()) {
+    // Drain configures sent before the unmap so they cannot be mistaken for the
+    // configure that follows the remap commit. Do this asynchronously: a blocking
+    // roundtrip on the shell main loop freezes input if the compositor is slow to reply.
+    m_remapDrain = wl_display_sync(m_connection.display());
+    if (m_remapDrain == nullptr) {
+      kLog.warn("layer surface: remap drain failed");
+      return false;
+    }
+    static constexpr wl_callback_listener kRemapDrainListener = {
+        .done = &LayerSurface::handleRemapDrain,
+    };
+    if (wl_callback_add_listener(m_remapDrain, &kRemapDrainListener, this) != 0) {
+      kLog.warn("layer surface: remap drain listener failed");
+      cancelRemapDrain();
+      return false;
+    }
+    wl_display_flush(m_connection.display());
+    return true;
+  }
+
+  return finishRemap();
+}
+
+bool LayerSurface::finishRemap() {
   if (m_surface == nullptr || m_layerSurface == nullptr) {
     return false;
   }
@@ -145,18 +191,6 @@ bool LayerSurface::remap() {
     return true;
   }
 
-  if (needsConfigureOnRemap()) {
-    // Drain configures sent before the unmap so they cannot be mistaken for the
-    // configure that follows the remap commit.
-    const int drained = wl_display_roundtrip(m_connection.display());
-    if (m_surface == nullptr || m_layerSurface == nullptr) {
-      return false;
-    }
-    if (drained < 0) {
-      kLog.warn("layer surface: remap drain failed");
-      return false;
-    }
-  }
   setConfigured(false);
   clearNeedsConfigureOnRemap();
 
@@ -181,6 +215,18 @@ bool LayerSurface::remap() {
   return true;
 }
 
+void LayerSurface::handleRemapDrain(void* data, wl_callback* callback, std::uint32_t /*callbackData*/) {
+  auto* self = static_cast<LayerSurface*>(data);
+  if (self->m_remapDrain != callback) {
+    return;
+  }
+  wl_callback_destroy(callback);
+  self->m_remapDrain = nullptr;
+  if (!self->finishRemap()) {
+    kLog.warn("layer surface: remap failed after drain");
+  }
+}
+
 void LayerSurface::handleConfigure(
     void* data, zwlr_layer_surface_v1* layerSurface, std::uint32_t serial, std::uint32_t width, std::uint32_t height
 ) {
@@ -194,6 +240,7 @@ void LayerSurface::handleConfigure(
 
 void LayerSurface::handleClosed(void* data, zwlr_layer_surface_v1* /*layerSurface*/) {
   auto* self = static_cast<LayerSurface*>(data);
+  self->cancelRemapDrain();
   self->setRunning(false);
   if (self->m_closedCallback) {
     self->m_closedCallback();
@@ -330,6 +377,9 @@ void LayerSurface::requestSize(std::uint32_t width, std::uint32_t height) {
   if (resolvedHeight != 0) {
     m_config.defaultHeight = resolvedHeight;
   }
+  if (!isRunning()) {
+    return;
+  }
   zwlr_layer_surface_v1_set_size(m_layerSurface, resolvedWidth, resolvedHeight);
   traceLayerCommit(*this, m_config, "request-size");
   wl_surface_commit(m_surface);
@@ -348,7 +398,7 @@ void LayerSurface::setAnchorAndSize(std::uint32_t anchor, std::uint32_t width, s
   if (height != 0) {
     m_config.defaultHeight = height;
   }
-  if (m_layerSurface == nullptr || m_surface == nullptr) {
+  if (m_layerSurface == nullptr || m_surface == nullptr || !isRunning()) {
     return;
   }
   zwlr_layer_surface_v1_set_anchor(m_layerSurface, anchor);
@@ -362,7 +412,7 @@ void LayerSurface::setLayer(LayerShellLayer layer) {
     return;
   }
   m_config.layer = layer;
-  if (m_layerSurface == nullptr || m_surface == nullptr) {
+  if (m_layerSurface == nullptr || m_surface == nullptr || !isRunning()) {
     return;
   }
   zwlr_layer_surface_v1_set_layer(m_layerSurface, static_cast<std::uint32_t>(layer));
@@ -381,7 +431,7 @@ void LayerSurface::setMargins(std::int32_t top, std::int32_t right, std::int32_t
   m_config.marginRight = right;
   m_config.marginBottom = bottom;
   m_config.marginLeft = left;
-  if (m_layerSurface == nullptr || m_surface == nullptr) {
+  if (m_layerSurface == nullptr || m_surface == nullptr || !isRunning()) {
     return;
   }
   zwlr_layer_surface_v1_set_margin(m_layerSurface, top, right, bottom, left);
@@ -394,7 +444,7 @@ void LayerSurface::setExclusiveZone(std::int32_t exclusiveZone) {
     return;
   }
   m_config.exclusiveZone = exclusiveZone;
-  if (m_layerSurface == nullptr || m_surface == nullptr) {
+  if (m_layerSurface == nullptr || m_surface == nullptr || !isRunning()) {
     return;
   }
   zwlr_layer_surface_v1_set_exclusive_zone(m_layerSurface, exclusiveZone);
@@ -409,7 +459,7 @@ void LayerSurface::setKeyboardInteractivity(LayerShellKeyboard mode) {
     return;
   }
   m_config.keyboard = mode;
-  if (m_layerSurface == nullptr || m_surface == nullptr) {
+  if (m_layerSurface == nullptr || m_surface == nullptr || !isRunning()) {
     return;
   }
   zwlr_layer_surface_v1_set_keyboard_interactivity(m_layerSurface, static_cast<std::uint32_t>(mode));
@@ -423,7 +473,7 @@ void LayerSurface::setClickThrough(bool clickThrough) {
   }
   m_clickThrough = clickThrough;
   applyInputRegion();
-  if (m_surface != nullptr) {
+  if (m_surface != nullptr && isRunning()) {
     traceLayerCommit(*this, m_config, "set-click-through");
     wl_surface_commit(m_surface);
   }

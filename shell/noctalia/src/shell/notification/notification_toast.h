@@ -48,6 +48,8 @@ public:
   void onConfigReload();
   void onOutputChange();
   void hideDndSuppressed();
+  // While the session is locked, keep notifications in history and leave toast surfaces unmapped.
+  void setSessionLocked(bool locked);
   void requestLayout();
   void requestRedraw();
 
@@ -217,6 +219,7 @@ private:
   std::vector<PopupEntry> m_entries;
   std::vector<Notification> m_pendingAdds;
   bool m_pendingAddsScheduled = false;
+  bool m_sessionLocked = false;
   std::vector<std::unique_ptr<Instance>> m_instances;
   int m_callbackToken = -1;
   IconResolver m_iconResolver;
