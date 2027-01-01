@@ -260,6 +260,18 @@ static Region mapToDevice(SceneView *view, Item *item, const RegionF &itemLocal)
     return ret;
 }
 
+static std::optional<Region> deviceClipForWindow(RenderView *view, Window *window)
+{
+    const std::optional<RectF> clip = window->clipRect();
+    if (!clip) {
+        return std::nullopt;
+    }
+    if (clip->isEmpty()) {
+        return Region();
+    }
+    return Region(view->mapToDeviceCoordinates(*clip).roundedIn() & view->deviceRect());
+}
+
 static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque, SceneView *view)
 {
     if (!item || !item->buffer() || !item->buffer()->dmabufAttributes()) {
@@ -283,25 +295,6 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
     return isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect());
 }
 
-bool WorkspaceScene::isConfinedAway(const SceneView *view, const Item *item)
-{
-    if (!view) {
-        return false;
-    }
-    const LogicalOutput *confinementOutput = view->confinementOutput();
-    if (!confinementOutput) {
-        return false;
-    }
-    for (const Item *current = item; current; current = current->parentItem()) {
-        if (const auto windowItem = qobject_cast<const WindowItem *>(current)) {
-            const Window *window = windowItem->window();
-            const LogicalOutput *tiledOutput = window ? window->tiledOutput() : nullptr;
-            return tiledOutput && tiledOutput != confinementOutput;
-        }
-    }
-    return false;
-}
-
 /**
  * This returns
  * - true if the search is complete and the visible parts of
@@ -321,10 +314,20 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         || !view->viewport().intersects(item->mapToView(item->boundingRect(), view))) {
         return std::nullopt;
     }
-    if (WorkspaceScene::isConfinedAway(view, item)) {
-        // A window confined to another output must not reach an overlay or
-        // underlay of this view, nor mark any region of it as effected or opaque.
-        return std::nullopt;
+    if (const std::optional<RectF> &itemClip = item->clipRect()) {
+        const bool cropped = !itemClip->contains(item->mapToScene(item->boundingRect()));
+        if (itemClip->isEmpty() || cropped) {
+            const Rect deviceClip = itemClip->isEmpty()
+                ? Rect()
+                : (view->mapToDeviceCoordinates(*itemClip).roundedIn() & view->deviceRect());
+            const Rect visibleRect = mapToDevice(view, item, item->boundingRect()) & deviceClip;
+            if (!visibleRect.isEmpty()) {
+                effected += visibleRect;
+                occupied += visibleRect;
+            }
+            needsCompositedScene = true;
+            return std::nullopt;
+        }
     }
     if (item->hasEffects()) {
         // can't put this item, any children on items below this one
@@ -532,7 +535,11 @@ double WorkspaceScene::desiredHdrHeadroom() const
 {
     double maxHeadroom = 1;
     for (const auto &item : stacking_order) {
-        if (!item->window()->frameGeometry().intersects(painted_delegate->viewport())) {
+        Window *window = item->window();
+        if (!window->frameGeometry().intersects(painted_delegate->viewport())) {
+            continue;
+        }
+        if (const auto clip = window->clipRect(); clip && !clip->intersects(painted_delegate->viewport())) {
             continue;
         }
         maxHeadroom = std::max(maxHeadroom, getDesiredHdrHeadroom(item));
@@ -593,15 +600,18 @@ static void resetRepaintsHelper(Item *item, SceneView *delegate)
     }
 }
 
-static void accumulateRepaints(Item *item, SceneView *view, Region *windowRepaints, Region *accumulatedRepaints, Region *forceTranslucent)
+static void accumulateRepaints(Item *item, SceneView *view, const Region *deviceClip, Region *windowRepaints, Region *accumulatedRepaints, Region *forceTranslucent)
 {
     const auto childItems = item->sortedChildItems();
     auto childIt = childItems.begin();
     for (; childIt != childItems.end() && (*childIt)->z() < 0; childIt++) {
-        accumulateRepaints(*childIt, view, windowRepaints, accumulatedRepaints, forceTranslucent);
+        accumulateRepaints(*childIt, view, deviceClip, windowRepaints, accumulatedRepaints, forceTranslucent);
     }
     if (auto background = qobject_cast<BackgroundEffectItem *>(item)) {
-        const Rect viewRect = view->mapToDeviceCoordinates(item->mapToView(item->rect(), view)).rounded();
+        Rect viewRect = view->mapToDeviceCoordinates(item->mapToView(item->rect(), view)).rounded();
+        if (deviceClip) {
+            viewRect &= deviceClip->boundingRect();
+        }
         if (accumulatedRepaints->intersects(viewRect)) {
             *windowRepaints |= viewRect;
             *accumulatedRepaints |= viewRect;
@@ -610,13 +620,16 @@ static void accumulateRepaints(Item *item, SceneView *view, Region *windowRepain
             }
         }
     } else if (view->shouldRenderItem(item)) {
-        const Region repaints = item->takeDeviceRepaints(view);
+        Region repaints = item->takeDeviceRepaints(view);
+        if (deviceClip) {
+            repaints &= *deviceClip;
+        }
         *windowRepaints |= repaints;
         *accumulatedRepaints |= repaints;
     }
 
     for (; childIt != childItems.end(); childIt++) {
-        accumulateRepaints(*childIt, view, windowRepaints, accumulatedRepaints, forceTranslucent);
+        accumulateRepaints(*childIt, view, deviceClip, windowRepaints, accumulatedRepaints, forceTranslucent);
     }
 }
 
@@ -629,10 +642,13 @@ void WorkspaceScene::preparePaintGenericScreen()
         data.mask = m_paintContext.mask;
 
         effects->prePaintWindow(painted_delegate, windowItem->effectWindow(), data);
+        const std::optional<Region> deviceClip = deviceClipForWindow(painted_delegate, windowItem->window());
         m_paintContext.phase2Data.append(Phase2Data{
             .item = windowItem,
-            .deviceRegion = Region::infinite(),
+            .deviceRegion = deviceClip ? *deviceClip : Region::infinite(),
             .deviceOpaque = Region{},
+            .deviceClip = deviceClip ? *deviceClip : Region{},
+            .clipped = deviceClip.has_value(),
             .mask = data.mask,
         });
     }
@@ -664,14 +680,20 @@ void WorkspaceScene::preparePaintSimpleScreen()
 
         effects->prePaintWindow(painted_delegate, windowItem->effectWindow(), data);
 
+        const std::optional<Region> deviceClip = deviceClipForWindow(painted_delegate, window);
         Region opaque;
         if (window->opacity() == 1.0 && !(data.mask & PAINT_WINDOW_TRANSLUCENT)) {
             addOpaqueRegionRecursive(painted_delegate, windowItem, std::nullopt, opaque);
+            if (deviceClip) {
+                opaque &= *deviceClip;
+            }
         }
         m_paintContext.phase2Data.append(Phase2Data{
             .item = windowItem,
             .deviceRegion = Region{},
             .deviceOpaque = std::move(opaque),
+            .deviceClip = deviceClip ? *deviceClip : Region{},
+            .clipped = deviceClip.has_value(),
             .mask = data.mask,
         });
     }
@@ -689,9 +711,12 @@ Region WorkspaceScene::collectDamage()
         Region forceTranslucent;
         for (auto &data : m_paintContext.phase2Data) {
             data.deviceOpaque -= forceTranslucent;
-            accumulateRepaints(data.item, painted_delegate, &data.deviceRegion, &accumulatedRepaints, &forceTranslucent);
+            accumulateRepaints(data.item, painted_delegate, data.clipped ? &data.deviceClip : nullptr, &data.deviceRegion, &accumulatedRepaints, &forceTranslucent);
+            if (data.clipped) {
+                data.deviceRegion &= data.deviceClip;
+            }
         }
-        accumulateRepaints(m_overlayItem.get(), painted_delegate, &m_paintContext.deviceDamage, &accumulatedRepaints, &forceTranslucent);
+        accumulateRepaints(m_overlayItem.get(), painted_delegate, nullptr, &m_paintContext.deviceDamage, &accumulatedRepaints, &forceTranslucent);
 
         // Perform an occlusion cull pass, to remove surface damage occluded by opaque windows.
         Region opaque;
@@ -774,6 +799,9 @@ bool WorkspaceScene::paintSimpleScreen(const RenderTarget &renderTarget, const R
     for (int i = m_paintContext.phase2Data.size() - 1; i >= 0; --i) {
         Phase2Data *data = &m_paintContext.phase2Data[i];
         data->deviceRegion = visible & viewport.deviceRect();
+        if (data->clipped) {
+            data->deviceRegion &= data->deviceClip;
+        }
 
         if (!(data->mask & PAINT_WINDOW_TRANSFORMED)) {
             data->deviceRegion &= viewport.mapToDeviceCoordinatesAligned(data->item->mapToScene(data->item->boundingRect()));
@@ -813,18 +841,17 @@ void WorkspaceScene::createStackingOrder()
     QList<Item *> items = m_containerItem->sortedChildItems();
     for (Item *item : std::as_const(items)) {
         WindowItem *windowItem = static_cast<WindowItem *>(item);
-        if (painted_delegate && painted_delegate->shouldHideWindow(windowItem->window())) {
-            continue;
-        }
-        if (isConfinedAway(painted_delegate, windowItem)) {
-            // Windows confined to another output by a scrolling layout must
-            // not bleed into this one. Drop their pending repaints for this
-            // view, since nothing else will consume them.
-            resetRepaintsHelper(windowItem, painted_delegate);
-            continue;
+        Window *window = windowItem->window();
+        if (painted_delegate) {
+            if (painted_delegate->shouldHideWindow(window)) {
+                continue;
+            }
+            if (const auto clip = window->clipRect(); clip && !clip->intersects(painted_delegate->viewport())) {
+                continue;
+            }
         }
         if (windowItem->isVisible()) {
-            windowItem->window()->ref();
+            window->ref();
             stacking_order.append(windowItem);
         }
     }

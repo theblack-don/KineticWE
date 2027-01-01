@@ -29,7 +29,9 @@
 #include "scene/workspacescene.h"
 #include "screenedge.h"
 #include "shadow.h"
+#include "tiles/tile.h"
 #include "tiles/tilemanager.h"
+#include "tiling/tilingcontroller.h"
 #include "useractions.h"
 #include "virtualdesktops.h"
 #include "wayland/output.h"
@@ -229,8 +231,8 @@ bool Window::isOnActiveOutput() const
 
 bool Window::isOnOutput(LogicalOutput *output) const
 {
-    if (m_tiledOutput) {
-        return m_tiledOutput == output;
+    if (m_clipRect) {
+        return m_clipRect->intersects(output->geometry());
     }
     return output->geometry().intersects(frameGeometry().toRect());
 }
@@ -346,14 +348,9 @@ QMatrix4x4 Window::inputTransformation() const
     return m;
 }
 
-bool Window::isOutsideTiledOutput(const QPointF &point) const
-{
-    return m_tiledOutput && !m_tiledOutput->geometryF().contains(point);
-}
-
 bool Window::hitTest(const QPointF &point) const
 {
-    if (isOutsideTiledOutput(point)) {
+    if (m_clipRect && !m_clipRect->contains(point)) {
         return false;
     }
     if (isDecorated()) {
@@ -406,6 +403,20 @@ void Window::setBorderRadius(const BorderRadius &radius)
         m_borderRadius = radius;
         Q_EMIT borderRadiusChanged();
     }
+}
+
+std::optional<RectF> Window::clipRect() const
+{
+    return m_clipRect;
+}
+
+void Window::setClipRect(const std::optional<RectF> &rect)
+{
+    if (m_clipRect == rect) {
+        return;
+    }
+    m_clipRect = rect;
+    Q_EMIT clipRectChanged();
 }
 
 bool Window::belongToSameApplication(const Window *c1, const Window *c2, SameApplicationChecks checks)
@@ -2923,11 +2934,7 @@ void Window::pointerEnterEvent(const QPointF &globalPos)
     if (options->focusPolicy() == Options::ClickToFocus || workspace()->userActionsMenu()->isShown()) {
         return;
     }
-
-    // A window shown only in the scrolling (Emerge) layout's bottom peek band
-    // must not take focus on hover; clicking it still focuses it (and scrolls it
-    // into view). See Tile::peeked().
-    if (Tile *t = tile(); t && t->peeked()) {
+    if (TilingController *tc = workspace()->tilingController(); tc && !tc->allowsHoverFocus(this)) {
         return;
     }
 
@@ -3448,14 +3455,15 @@ RectF Window::moveResizeGeometry() const
 void Window::setMoveResizeGeometry(const RectF &geo)
 {
     m_moveResizeGeometry = geo;
-    if (!isInteractiveMoveResize()) {
+    if (!isInteractiveMoveResize() && !isOffscreenTiled()) {
         // While the user is moving or resizing the window, the move-resize
         // output is driven by the pointer/touch/pen position from
         // updateInteractiveMoveResize(); recomputing it from the window's
         // center here would clobber that and re-introduce the bug where
         // dragging a large window across multiple outputs leaves it on an
-        // intermediate output.
-        setMoveResizeOutput(tiledOutput() ? tiledOutput() : workspace()->outputAt(geo.center()));
+        // intermediate output. Offscreen tiled windows stay pinned to the
+        // output of the engine that owns them.
+        setMoveResizeOutput(workspace()->outputAt(geo.center()));
     }
 }
 
@@ -3850,44 +3858,10 @@ Tile *Window::requestedTile() const
     return m_requestedTile;
 }
 
-LogicalOutput *Window::tiledOutput() const
+bool Window::isOffscreenTiled() const
 {
-    return m_tiledOutput;
-}
-
-void Window::setTiledOutput(LogicalOutput *output)
-{
-    if (m_tiledOutput == output) {
-        return;
-    }
-    // Damage the window before and after the change: repaints are filtered by
-    // the confining output, so the output it leaves and the one it enters each
-    // need their own repaint.
-    if (m_windowItem) {
-        m_windowItem->scheduleSceneRepaint(m_windowItem->boundingRect());
-    }
-    m_tiledOutput = output;
-    if (m_windowItem) {
-        m_windowItem->scheduleSceneRepaint(m_windowItem->boundingRect());
-    }
-
-    // A confined window belongs to its tile's output even when most of its
-    // geometry overhangs a neighbour; keep the output-dependent state in sync.
-    Workspace *ws = workspace();
-    if (isDeleted() || !ws || isInteractiveMoveResize()) {
-        return;
-    }
-    if (output) {
-        setMoveResizeOutput(output);
-        setOutput(output);
-    } else {
-        if (LogicalOutput *moveOutput = ws->outputAt(moveResizeGeometry().center())) {
-            setMoveResizeOutput(moveOutput);
-        }
-        if (LogicalOutput *windowOutput = ws->outputAt(frameGeometry().center())) {
-            setOutput(windowOutput);
-        }
-    }
+    Tile *tile = requestedTile();
+    return tile && tile->allowOffscreen();
 }
 
 void Window::requestTile(Tile *tile)
@@ -4003,12 +3977,10 @@ RectF Window::moveToArea(const RectF &geometry, const RectF &oldArea, const Rect
 
 RectF Window::ensureSpecialStateGeometry(const RectF &geometry)
 {
-    LogicalOutput *effectiveOutput = tiledOutput() ? tiledOutput() : workspace()->outputAt(geometry.center());
-    if (effectiveOutput && isRequestedFullScreen()) {
-        return workspace()->clientArea(FullScreenArea, this, effectiveOutput);
-    }
-    if (effectiveOutput && requestedMaximizeMode() != MaximizeRestore) {
-        const RectF maximizeArea = workspace()->clientArea(MaximizeArea, this, effectiveOutput);
+    if (isRequestedFullScreen()) {
+        return workspace()->clientArea(FullScreenArea, this, geometry.center());
+    } else if (requestedMaximizeMode() != MaximizeRestore) {
+        const RectF maximizeArea = workspace()->clientArea(MaximizeArea, this, geometry.center());
         RectF ret = geometry;
         if (requestedMaximizeMode() & MaximizeHorizontal) {
             ret.setLeft(maximizeArea.left());
@@ -4019,11 +3991,11 @@ RectF Window::ensureSpecialStateGeometry(const RectF &geometry)
             ret.setBottom(maximizeArea.bottom());
         }
         return keepInArea(ret, maximizeArea, false);
-    }
-    if (requestedTile()) {
+    } else if (requestedTile()) {
         return requestedTile()->windowGeometry();
+    } else {
+        return geometry;
     }
-    return geometry;
 }
 
 void Window::sendToOutput(LogicalOutput *newOutput)
@@ -4098,7 +4070,7 @@ void Window::checkWorkspacePosition(RectF oldGeometry, LogicalOutput *oldOutput)
     RectF screenArea;
     if (workspace()->inRearrange()) {
         // check if the window is on an about to be destroyed output
-        LogicalOutput *newOutput = tiledOutput() ? tiledOutput() : oldOutput;
+        LogicalOutput *newOutput = oldOutput;
         if (!workspace()->outputs().contains(newOutput)) {
             newOutput = workspace()->outputAt(newGeom.center());
         }
@@ -4110,10 +4082,8 @@ void Window::checkWorkspacePosition(RectF oldGeometry, LogicalOutput *oldOutput)
         screenArea = newOutput->geometry();
         newGeom.translate(screenArea.topLeft() - oldScreenArea.topLeft());
     } else {
-        LogicalOutput *oldAreaOutput = tiledOutput() ? tiledOutput() : workspace()->outputAt(oldGeometry.center());
-        LogicalOutput *newAreaOutput = tiledOutput() ? tiledOutput() : workspace()->outputAt(newGeom.center());
-        oldScreenArea = workspace()->clientArea(ScreenArea, oldAreaOutput).toRect();
-        screenArea = workspace()->clientArea(ScreenArea, newAreaOutput).toRect();
+        oldScreenArea = workspace()->clientArea(ScreenArea, workspace()->outputAt(oldGeometry.center())).toRect();
+        screenArea = workspace()->clientArea(ScreenArea, this, newGeom.center()).toRect();
     }
 
     if (isRequestedFullScreen() || requestedMaximizeMode() != MaximizeRestore || requestedQuickTileMode() != QuickTileMode(QuickTileFlag::None)) {

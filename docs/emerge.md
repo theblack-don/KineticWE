@@ -26,15 +26,12 @@ A strip is an **unbounded, ordered list of columns**. The screen (work area) is 
 
 The defining invariant (the whole reason it is interesting):
 
-> **Inserting, removing or focusing a column NEVER resizes another column. Only
-> the viewport moves.**
+> **Inserting or removing a column NEVER resizes another column. Only the viewport
+> moves.**
 
 So opening a window slides the existing columns aside and scrolls the view; it does
-not re-divide the screen like a tiling layout does. A partially visible column keeps
-its true extent and slides off the output, clipped at the screen edge, the way niri
-and umbriel present it; the overhang is confined to its output via
-`Window::tiledOutput()` so it never draws on a neighbouring monitor. Each column may
-stack several windows (Normal) or show one at a time with a tab indicator (Tabbed).
+not re-divide the screen like a tiling layout does. Each column may stack several
+windows (Normal) or show one at a time with a tab indicator (Tabbed).
 
 ---
 
@@ -119,53 +116,64 @@ beyond the output edge, so the engine opts those tiles out through a **default-o
   and the on-screen adjacency block when the flag is set.
 - `Tile::windowGeometry()` skips the `intersected(output)` clip when the flag is set,
   so an off-view window keeps its true (off-screen) rect instead of collapsing to empty.
+  Outer gaps (`GapLeft/Right/Top/Bottom`) are a **viewport inset**: `EmergeLayoutEngine`
+  computes `layoutAreaRect()` as the strut-aware work area inset by `gapMargins()` (with
+  a fallback to the work area if the inset is <= 1px), and `Tile::absoluteGeometry()`
+  maps allow-offscreen relative geometry into that inset. Fully visible columns stay
+  inside the inset at every scroll position; cut columns may overhang into the gap band
+  up to the full-output clip. For these tiles the stack gaps come from
+  `Tile::outerEdges()`: outer strip/stack edges trim 0 (they sit on the inset boundary),
+  while interior edges trim half of `gapBetween()`. The engine sets the flags per leaf
+  in `reflow()` (first/last column on the main edges, `crossPos == 0` and
+  `crossPos + crossExtent >= 1` on the cross edges); bounded layouts keep the old
+  `relativeGeometry()` edge comparisons byte-for-byte. Root `gapMarginsChanged` /
+  `gapBetweenChanged` connections trigger a direct reflow so Gap Toggle changes apply
+  immediately.
 
 The `EmergeLayoutEngine` sets `leaf->setAllowOffscreen(true)` on every leaf it
 creates. Every other layout leaves the flag clear and keeps the historical behaviour
 byte-for-byte.
 
-**Off-view tiles are parked, not laid out beyond the edge.** Output-relative
-coordinates past `[0,1]` are still *global* KWin coordinates, so a column at
-`x > 1` on one monitor overlaps the next monitor. Windows of off-screen-capable tiles are
-therefore confined to their output through `Window::tiledOutput()`: the scene
-does not paint them on any other output, and input outside that output misses
-them. Emerge engines also reflow on `Workspace::outputsChanged`. `reflow()`
-distinguishes three cases per tile:
+**Off-view columns stay on the continuous strip and are clipped at the full output edge.**
+`reflow()` lays every column out at its true main position (which may be `< 0` or
+`> 1`) and true extent, so straddlers keep their full width instead of being cropped
+or resized. Layout and column sizing measure the **inset layout area**:
+`layoutAreaRect()` starts from the strut-aware work area
+(`Workspace::clientArea(MaximizeArea, output)`) and insets it by `gapMargins()`
+(`GapLeft/Right/Top/Bottom`), so fully visible columns stay inside both panel/dock
+padding and the configured outer gap regardless of scroll position. Visibility is
+enforced by per-window scene clips at the **full output geometry**
+(`output->geometryF()`), so a cut column may overhang into the gap band up to the
+monitor edge but can never draw on a neighbour output:
 
-- **fully off-view** → `parkTile()` moves it to `unionBottom + 1 + 16`, a region
-  below *every* output that belongs to no monitor (ported from PlasmaZones'
-  `kParkMargin`). This is topology-agnostic — no neighbour can draw it on any
-  monitor layout, so the parked state never bleeds onto another screen;
-- **straddling** → the tile keeps its real position and size; the overhang is
-  cut off at the output edge because the window is confined to its output;
-- **fully visible** → normal relative geometry.
-
-The trade-off is animation direction: because the tile is parked below the
-outputs, the `geometrychange` effect (which animates from the previous geometry)
-slides it up from the bottom when it returns, rather than in from the side. The
-below-union park is the default and is topology-safe on every monitor layout.
-`EmergeParkSideways` (enabled by default since Revision 25) selects the
-Kiri-like sideways park: the column is laid out just beyond the viewport's
-leading/trailing edge, keeping its cross layout, so it slides in from the side.
-`EmergeSidePeek` (default on) parks it so the visible sliver is the outer
-gap/strut **minus** the between-tile gap: `windowGeometry()` already trims half
-of `GapBetween` from the peek's visible edge, and the cursor is pulled in by the
-other half, so the normal gap to the tiled column is preserved. A gap smaller
-than `GapBetween` leaves the column fully hidden. Turn it off to use the fixed
-16 px fully-hidden margin instead. Before every side park the engine sweeps the region from the
-output edge to the parked rect against all other outputs; if any monitor
-intersects, that column falls back to the below-union park, so a parked
-column never lands inside another monitor. Side parking takes precedence over the bottom peek
-band: while `EmergeParkSideways` is enabled the band is ignored, so every
-off-view column either parks beside the output or falls back below it.
-
-This is why `allowOffscreen` is still needed: parked geometry's relative offset
-is outside `[0,1]` — above `1` below the outputs, or past either main-axis edge
-when sideways parking is on.
+- `Window::clipRect()` is the source of truth in scene/global coordinates; it propagates
+  to `WindowItem` and through the item tree. Every normal/active Emerge window is clipped
+  to the root output's full geometry (`outputClipRect()` / `output->geometryF()`).
+  Straddlers keep their true size and are clipped only at the output boundary.
+  Tabbed-inactive windows get an empty clip (fully hidden); fullscreen windows clear the
+  clip and are skipped by the tile geometry pass.
+- Clips are applied before any geometry move: `reflow()` sets every leaf/window clip in a
+  first pass before `setOuterEdges()`/`setTileRect()`/edge-refresh `moveResize()`, and
+  `addWindow()` clips a new window before `leaf->manage()` can place it. This prevents a
+  newly spawned window from crossing another output's bounds before its clip exists.
+- `Item::clipRect()` is applied (together with ancestor clips) in `paintedDeviceArea()`
+  using contained device rounding, so repaint scheduling drops damage outside the clip.
+- `WorkspaceScene` maps each clipped window's clip to a device `Phase2Data::deviceClip`
+  and intersects damage, opaque regions and paint regions with it; windows whose clip
+  does not intersect the view are left out of the stacking order and HDR headroom.
+  Direct scanout stays off for any surface cropped by its clip: cropped surfaces are
+  marked effected and force the composited scene, while surfaces fully inside the clip
+  remain eligible for overlays/underlays.
+- `Window::hitTest()`, `Window::isOnOutput()` and `Workspace::windowUnderMouse()`
+  respect the clip, so clipped-away windows do not steal input and an off-output clip
+  does not make a window count as on that output.
+- Leaving the layout clears the clip in `Tile::remove()`, and the Emerge engine clears
+  tracked leaves in `attach()` / its destructor as a fallback.
 
 Note: `supportsResizeGravity` / screen-edge anchor tests still compare
-`relativeGeometry() > 0` / `< 1`. For parked tiles those answers are mathematically
-"wrong", but parked tiles are not interactively resizable, so it is harmless.
+`relativeGeometry() > 0` / `< 1`. For off-view tiles those answers can be
+mathematically "wrong", but off-view tiles are not interactively resizable, so it is
+harmless.
 
 ---
 
@@ -338,12 +346,15 @@ Follows PlasmaZones `ScrollStrip::relayout`:
      - Tabbed: cross extent = owned tab's height intent (one tab decides, so a tab
        switch doesn't resize the column), centered per `centerShortColumns`.
    - Lay out tiles across the cross axis: Fixed/Preset take their px; Auto (weighted)
-     share the remainder. For a tabbed column only the active tile is laid out; the
-     rest share its hidden rect.
-   - Straddler handling: keep their true rect; the compositor confines the window
-     to its output (`Window::tiledOutput()`).
+     share the remainder. For a tabbed column the active tile takes the column rect;
+     the inactive tiles get the same rect but an empty clip.
+   - Straddler handling: `cropStraddlers` is implemented by keeping every column's
+     true rect and letting the scene clip it to the output's full geometry.
 5. Convert each leaf's absolute pixel rect to relative geometry and
-   `setRelativeGeometry` it.
+   `setRelativeGeometry` it, then apply per-window clips (full output geometry for
+   visible columns, empty for inactive tabs, none for fullscreen). In `reflow()` the
+   clips are assigned before any geometry move; layout geometry itself measures the
+   strut-aware work area.
 
 The **insert/remove invariant** is enforced by the verbs (§ below): inserting a
 column only changes that column's position *relative to the view*; existing sibling
@@ -459,9 +470,6 @@ them here:
 - `moveColumnLeft/Right` — reorder the active column with its neighbor; re-anchor.
 - `switchPresetColumnWidth` — cycle the active column's width to the next preset
   (niri `toggle_width` semantics: step strictly wider/taller, wrap at the ends).
-- `centerColumn` — scroll the strip so the active column is centred, clamped by
-  `clampViewOffset()` (edge modes keep the first/last column pinned to the edge).
-  Widths and focus are unchanged.
 - `adjustTileSize(window, weightDelta, axis)` — per-tile resize: delta on the cross
   (stack) weight for a Normal column, or the owned height for a Tabbed column; delta
   on the main axis adjusts the column width toward a neighbor. Port the
@@ -475,14 +483,14 @@ them here:
 ## 6. Risks & how to de-risk them
 
 1. **Off-screen columns.** Handled by the gated `allowOffscreen` flag (§ 3.2) plus
-   the **park-below-the-union** placement: an off-view window is moved to a region
-   below every output so it cannot render on a neighbouring monitor. Straddlers
-   keep their true rect; the compositor confines them to their output via
-   `Window::tiledOutput()`, so the overhang cannot bleed onto a neighbour. Concern:
-   moving windows on every relayout. Mitigation:
-   the tile early-returns when `m_relativeGeometry == constrainedGeom`, and the park
-   rect is stable (not view-dependent), so a parked window is not re-committed as the
-   view scrolls. Keep this as a performance test.
+   per-window scene clipping: off-view columns stay on the continuous strip at their
+   true geometry. Layout/sizing uses the inset layout area (work area inset by
+   `GapLeft/Right/Top/Bottom`, itself strut-aware), while render clips bound cut columns
+   at the full output edge so they may overhang into the outer gap band up to the monitor
+   edge but cannot render on a neighbouring monitor. Tabbed-inactive windows use an
+   empty clip. Concern: moving clipped windows on every scroll still commits geometry;
+   the tile early-returns when `m_relativeGeometry == constrainedGeom`, and clipping
+   keeps off-view work out of painting/damage. Keep this as a performance test.
 
 2. **Anchor math drift.** Port `focusAnchorFor` / `centeredAnchorFor` /
    `clampedAnchorFor` / view-detach faithfully and unit-test them first (§ 7).
@@ -498,10 +506,9 @@ them here:
    that should land **after** the core layout works. Defer rendering; keep the
    geometry reservation logic.
 
-5. **Crop straddlers.** Clamping vs. cropping a column that straddles the output edge
-   is a behavior distinction. Phase A clamped; straddlers now keep their real size
-   and are confined to their output via `Window::tiledOutput()`
-   (see `docs/emerge-multimonitor-bleed.md`).
+5. **Crop straddlers.** Now implemented via the scene clip: columns keep their true
+   width across the output edge and the compositor clips them to the output's full
+   geometry (§ 3.2).
 
 6. **Persistence.** PlasmaZones persists strip state per context. KineticWE's other
    layouts rebuild from the window set on attach — no state to persist for a simple
@@ -538,8 +545,8 @@ them here:
 4. **Tabbed indicator rendering:** deferred to a later phase (Phase C+). Phase A/B
    ship a Tabbed column showing the active window only; the geometry reservation is
    kept.
-5. **`cropStraddlers`:** resolved: straddlers keep their real size and the window
-   is confined to its output via `Window::tiledOutput()`.
+5. **`cropStraddlers`:** implemented — straddling columns keep their true width and
+   are clipped to the output instead of being clamped.
 
 ---
 
@@ -589,13 +596,20 @@ Implemented:
   the verbs: add/remove/move, consume/expel, focus column, move column, preset
   cycling, per-tile resize, viewport offset.
 - **`src/tiles/tile.h` / `.cpp`** and **`src/tiles/customtile.cpp`** — the gated
-  `Tile::allowOffscreen` flag (§ 3.2), default off; every other layout unchanged.
-- **Multi-monitor parking** — off-view tiles are moved below the union of all
-  outputs, and straddlers keep their real size but are confined to their output
-  via `Window::tiledOutput()` (§ 3.2), so a column scrolled off one monitor
-  cannot appear on the next. `EmergeParkSideways` (default on) parks
-  them beside the strip instead, with a per-column output sweep that falls back
-  to the below-union park whenever a monitor is in the way.
+  `Tile::allowOffscreen` flag (§ 3.2), default off, plus explicit `outerEdges()`
+  flags for off-screen tiles (outer strip/stack edges trim 0, interior edges trim
+  `gapBetween()/2`; outer gaps live in the inset layout area); every other layout
+  unchanged.
+- **Viewport clipping** — columns stay on one continuous strip at true size and are
+  clipped per window to the root output's full geometry (`Window::clipRect()` /
+  `Item::clipRect()`), including scene damage, opaque regions, paint clips, direct
+  scanout eligibility and input hit-testing (§ 3.2). Layout and column sizing measure
+  the strut-aware work area (`clientArea(MaximizeArea, output)`), so fully visible
+  columns respect panels/docks while cut columns may use the strut strip up to the
+  screen edge; `Workspace::clientAreaChanged()` triggers a deferred reflow. Clips are
+  applied before geometry moves and new windows are clipped before their first
+  placement. Tabbed-inactive windows are clipped empty; fullscreen windows clear the
+  clip. No parking or peek band is used.
 - **`src/tiles/layoutengine.h` / `.cpp`** — `LayoutKind::Emerge = 6` plus the
   string / display-name / from-string cases.
 - **`src/tiling/tilingcontroller.{h,cpp}`** — factory case, `[Tiling]` config read,
@@ -616,10 +630,6 @@ Config keys (global; `[Tiling]` group of `kineticwe.kwe`):
 | `EmergeAxis` | int (0 auto / 1 horizontal / 2 vertical) | 0 |
 | `EmergePresetColumnWidths` | StringList | 0.333,0.5,0.667,0.75,1 |
 | `EmergePresetWindowHeights` | StringList | 0.333,0.5,0.667,0.75,1 |
-| `EmergePeek` | Bool | false |
-| `EmergePeekHeight` | int (px of the bottom band) | 48 |
-| `EmergeParkSideways` | Bool | true |
-| `EmergeSidePeek` | Bool | true |
 | `EmergeAppWidths` | StringList (`windowClass=fraction`) | empty |
 | `EmergeColumnPolicy` | int (0 Emerge / 1 Kweri) | 1 |
 | `EmergeScrollMode` | int (0 Lazy / 1 Centered / 2 Grouped / 3 OnOverflow) | 0 |
@@ -644,9 +654,10 @@ Revision 22 aligns the engine with kiri's scrolling model: two width **policies*
 under both policies. All keys live in `[Tiling]` of `kineticwe.kwe`. Revision 23
 made **Kweri the default width policy**; a config that explicitly holds
 `EmergeColumnPolicy=Emerge` keeps the balanced-width behaviour. The focus-scroll
-mode still defaults to `Lazy`. Revision 25 turned **sideways parking on by
-default** (`EmergeParkSideways=true`); a config that explicitly holds `false`
-keeps the below-union parking.
+mode still defaults to `Lazy`. Revision 25 turned sideways parking on by default;
+Revision 30 removed parking and peeking entirely in favour of per-window viewport
+clipping, so `EmergePeek`, `EmergePeekHeight`, `EmergeParkSideways` and
+`EmergeSidePeek` no longer exist and any old kwinrc keys are ignored.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -657,8 +668,6 @@ keeps the below-union parking.
 | `EmergeCenterGridWhenFits` | bool | `false` | Centre a strip narrower than the view (edge modes) |
 | `EmergeAlwaysCenterSingleColumn` | bool | `false` | Centre a lone column |
 | `EmergeTabbedByDefault` | bool | `false` | New columns open tabbed (model only) |
-| `EmergeParkSideways` | bool | `true` | Park off-view columns beside the output (Kiri-like slide); overrides the peek band |
-| `EmergeSidePeek` | bool | `true` | Reveal the outer-gap/strut sliver of a sideways-parked column; no effect when sideways parking is off |
 
 ### 12.1 Width policies
 
@@ -704,13 +713,6 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 
 ### 12.3 Behaviour notes
 
-- **Focus never resizes a column.** Focusing (scrolling) leaves every column's
-  stored extent untouched; a partially visible column keeps its true size, with
-  its overhang clipped and confined to its output via `Window::tiledOutput()`.
-  Two deliberate exceptions resize at render time: the bottom peek band scales
-  off-view columns into its slots, and a lone visible normal column fills the
-  tiled width while a locked column is hidden. `windowGeometry()` still trims the
-  outer-gap or half gap-between margin on the edge where the window is clipped.
 - **Minimum sizes are honoured under both policies.** The cross-axis
   distribution splits the full extent by weight — `Tile::windowGeometry()`
   already carves the between-tile gaps out of the tiles — and promotes any auto
@@ -725,41 +727,40 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
   memo. Any other focus change clears it. Column ids survive reordering.
 - **Tabbed by default** only affects the display mode of newly opened columns
   (`EmergeTabbedByDefault`); it is a model setting, with no painted tab
-  indicator.
+  indicator. Inactive tabs stay at the column rect with an empty clip; the
+  active tab is clipped to the full output geometry.
 - **100% app rule locks the column.** An `EmergeAppWidths` entry of exactly
   `1.0` (or `>= 1.0 - 1e-6`) puts the matching column in a locked full-width
-  state: it always resolves to the whole work area regardless of policy or the
+  state: it always resolves to the whole inset layout area regardless of policy or the
   window's declared maximum width. The lock overrides even a manually resized
   column and is re-applied whenever the rules are pushed; preset cycling, ratio
   shortcuts and edge drags are no-ops on it. A non-active locked column is a
   **view barrier**: the viewport snaps entirely before or after it, never
   straddling it (this can push the view past `stripExtent - 1`, leaving empty
-  space when the remaining columns cannot fill the viewport). The bottom peek
-  band still excludes it, but sideways parking may show its outer-gap side-peek
-  sliver — always outside the tiled area, never inside it. While a locked column
-  is hidden, a lone visible normal column fills the tiled width; its stored
-  width is untouched, so adding a second normal column restores the normal
-  widths. Lowering the rule below 100% or removing it unlocks the column and
-  restores the policy default.
-- **Sideways parking** (`EmergeParkSideways`, default on since Revision 25).
-  Fully off-view columns are laid out just beyond the viewport's
-  leading/trailing edge, nearest to the viewport first, keeping the column's
-  cross layout (a stacked column arrives as a stack). Every placement sweeps the
-  region from the output edge to the parked rect, including the rect, against
-  all other outputs;
-  if anything intersects, that column falls back to the below-union park. A
-  tabbed column shows its active tile sideways and parks the inactive ones below.
-  With `EmergeSidePeek` (default on) the visible sliver is the outer gap/strut
-  minus the between-tile gap (the cursor pulls in the half of `GapBetween` that
-  `windowGeometry()` does not trim), so the normal tile spacing is preserved; a
-  gap smaller than `GapBetween` leaves the column fully hidden. Those slivers
-  are flagged peeked, so hovering them cannot steal focus while clicking still
-  focuses normally. `EmergeSidePeek` has no effect when sideways parking is off, and
-  turning it off restores the fixed fully-hidden park margin. Sideways parking
-  takes precedence over the bottom peek band: while it is enabled, `EmergePeek`
-  is ignored (the peek fraction stays zero, so no column is marked peeked by the
-  band). With sideways parking off, parking — including the peek band — is
-  byte-for-byte the previous behaviour.
+  space when the remaining columns cannot fill the viewport). Like any other
+  off-view column it remains on the continuous strip and is clipped to the full
+  output edge, so it never enters the tiled area (at most under the strut strip).
+  While a locked column is hidden, a lone visible normal column fills the tiled
+  width; its stored width is untouched, so adding a second normal column restores
+  the normal widths. Lowering the rule below 100% or removing it unlocks the column
+  and restores the policy default.
+- **Viewport clipping.** Every column stays on the continuous strip at its true
+  size and position; scrolling changes the view offset rather than moving columns
+  into a parking area or clamping straddlers. Layout and sizing measure the inset
+  layout area: the strut-aware work area inset by `GapLeft/Right/Top/Bottom`
+  (`layoutAreaRect()`, used by `outputMainPx()` / `outputCrossPx()` and automatic
+  axis selection, with work-area/output fallbacks when empty). Fully visible
+  columns therefore stay inside the outer gap presets at every scroll position, while
+  cut columns can overhang into the gap band up to the full-output edge. Normal/active
+  windows are clipped to the full output geometry in scene coordinates,
+  tabbed-inactive windows have an empty clip, and fullscreen windows clear the clip
+  and skip tile geometry updates. The clip masks repaint/damage, opaque regions,
+  painting, direct-scanout eligibility (cropped surfaces are composited only) and
+  hit-testing/on-output checks. Clips are applied before geometry moves in `reflow()`
+  and a new window is clipped before its first placement in `addWindow()`. Leaving
+  the layout clears the clip. Outer strip/stack edges trim 0 via `outerEdges()` and
+  interior edges trim `gapBetween()/2`; outer gaps are supplied by the inset layout
+  area, not per-tile outer margins.
 
 ### 12.4 Permanent deviations from kiri
 
@@ -777,15 +778,156 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 
 ## 13. Revision history
 
+**Revision 37 (this session):**
+- **Outer edges follow strip position for filled columns.** In `EmergeLayoutEngine::reflow()`,
+  `outerEdges` are now derived from the column's actual placed index (`pi == 0` /
+  `pi == placed.size() - 1`) rather than forcing both outer edges on a filled lone
+  normal column. A filled column keeps `gapBetween()/2` on shared edges and 0 only on
+  its real outer edge, so the gap to a neighbouring/peeking window is the full
+  `GapBetween` instead of 5px.
+- **Visible full-width columns suppress the lone-normal fill.** `fillLoneNormal` now
+  requires every full-width column to be fully off-view (`hasVisibleFullWidth` covers
+  visible and straddling full-width columns). A straddling locked column is no longer
+  overlapped by an expanded normal column, so the normal column keeps its stored width
+  and remains resizable (fixes the Kinetic Settings overlap/forced-width bug).
+- **`EmergeHoverFocusFullyVisible`.** New `[Tiling]` Bool (default false), exposed in
+  Kinetic Settings as “Emerge: only hover-focus fully visible windows”. When enabled,
+  `TilingController::allowsHoverFocus()` delegates to
+  `EmergeLayoutEngine::allowsHoverFocus()`, which returns false for tabbed-hidden
+  windows (empty clip) and windows whose `frameGeometry()` is not fully inside
+  `layoutAreaRect()` within 1px tolerance; non-Emerge/floating windows, fullscreen
+  windows, and disabled-setting behavior stay permissive. `Window::pointerEnterEvent()`
+  returns early before auto-raise/delayed focus, and `Workspace::delayFocus()` re-checks
+  and cancels pending delayed focus when the target has slid out of full view. Click
+  and keybind activation are unaffected.
+
+**Revision 36 (this session):**
+- **Contained vs cropped clips in overlay candidate search.** `WorkspaceScene::findOverlayCandidates()`
+  now treats only an empty clip or a clip that actually crops the item's scene bounding
+  rect (`!itemClip->contains(item->mapToScene(item->boundingRect()))`) as forcing a
+  composited scene. Fully contained clips fall through to the normal candidate evaluation,
+  so surfaces that are fully inside their clip (such as Emerge windows clipped to the
+  full output geometry) remain eligible for overlay/underlay candidates; genuinely
+  cropped or empty-clip subtrees keep the safe path (clipped visible bounds added to
+  `effected`/`occupied`, `needsCompositedScene = true`, no recursion).
+- **Layer-swap repaint preservation.** `Compositor::setupLayers()` now schedules a
+  full-view device repaint on the new output layer when the scene view's layer changes
+  and when an overlay/cursor view is newly created or replaced on a layer. This keeps
+  the new layer's `needsRepaint()` true across plane assignment changes so `renderLayers()`
+  renders the scene/cursor frame instead of skipping it, fixing the composited cursor
+  blink/disappear when layer assignments churn.
+
+**Revision 35 (this session):**
+- **Logical output pinned to the engine output.** `Window::isOffscreenTiled()` marks
+  allow-offscreen tiles; `Window::setMoveResizeGeometry()`, `WaylandWindow::updateGeometry()`
+  and X11 `moveResizeInternal()` / `checkOutput()` skip center-based output reassignment
+  for them, so an off-view strip column overhanging a neighbour output keeps its engine
+  output. `EmergeLayoutEngine::addWindow()` and the drag re-adopt paths pin managed
+  windows to `m_root->manager()->output()`. Explicit output moves still work:
+  `Window::sendToOutput()` forgets the custom tile (clearing `requestedTile` through
+  `Tile::forget`), then the destination engine's `addWindow()` re-pins it; fullscreen
+  windows keep the pin while staying unclipped.
+- **New windows join the focused strip.** `TilingController::onWindowAdded()` targets
+  the active tiled window's engine output/desktop unless the new window has a conflicting
+  desktop assignment or a monitor rule (`WindowRules::checkOutput`) forces another
+  output, so new windows open beside the active column and scroll into view. This also
+  fixes DP-1 desktop-switch slide translation (effects now see the correct screen) and
+  neighbour-monitor spawning. Multi-output tests assert every Emerge window stays on the
+  first output across scroll/reflow, and a new spawn-at-far-right test covers joining
+  the focused strip, inset containment and active output. See Revision 34 for the
+  outer-gap inset.
+
+**Revision 34 (this session):**
+- **Outer gaps as viewport inset.** Emerge's relative layout area is now
+  `layoutAreaRect()`: the work area (`clientArea(MaximizeArea)`) inset by
+  `GapLeft/Right/Top/Bottom` (`gapMargins()`), falling back to the work area when
+  the inset is invalid or <= 1px. `outputMainPx()`, `outputCrossPx()`,
+  `effectiveAxis()`, `resolveCrossExtentsKweri()`, `mainAxisTrimPx()`, and
+  allow-offscreen `Tile::absoluteGeometry()` use the inset, so fully visible columns
+  stay inside Gap presets at any scroll offset while cut columns may overhang into
+  the gap band up to the full-output clip. Allow-offscreen
+  `Tile::windowGeometry()` now trims 0 on `outerEdges()` and `gapBetween()/2` on
+  interior edges. Root `gapMarginsChanged` / `gapBetweenChanged` are connected to a
+  direct engine reflow in `attach()` (old root connections disconnected first).
+- **Tests and docs.** Added `testOuterGapsInsetScrollingViewport` covering 390px and
+  15/450 Gap Toggle presets, inset containment, straddler overhang and clip bounds;
+  updated gap-related tests and docs from first/last column margins to the inset
+  model.
+
+**Revision 33 (this session):**
+- **Overlay/underlay candidate hardening.** `WorkspaceScene::findOverlayCandidates()`
+  now stops at any item with a clip (covering clipped window subtrees such as
+  decorations/shadows): it marks the clipped visible bounds as both `effected` and
+  `occupied`, forces `needsCompositedScene`, and returns without scanning descendants.
+  Clipped/cropped surfaces therefore never become overlay, underlay, or direct-scanout
+  candidates, preventing output-layer/hardware-cursor plane churn. Paint, opaque,
+  damage and repaint paths only apply clip operations for clipped windows, restoring
+  the exact pre-clip behavior for unclipped windows and panels/layer-shell surfaces.
+
+**Revision 32 (this session):**
+- **Layout work area vs full-output render clip.** Layout, column widths, min/max
+  bounds, gaps and scroll math are based on `workspace()->clientArea(MaximizeArea,
+  output)` (later inset by `gapMargins()` in Revision 34) so fully visible columns
+  stay inside panel/dock padding. Emerge render
+  clips now use the root output's full geometry (`outputClipRect()` /
+  `output->geometryF()`), so cut/overflowing columns may run into the strut strip up
+  to the monitor edge but never onto a neighbouring output. Fullscreen stays
+  unclipped; tabbed-inactive stays empty-clipped.
+- **Clip-before-geometry hardening.** `reflow()` now collects leaf placements, applies
+  every window's clip in a first pass, and only then applies outer edges, tile
+  geometry and edge-refresh `moveResize()`. `addWindow()` clips the new window before
+  `leaf->manage()` can trigger its first placement move; drag/drop re-adoption paths
+  prime clips before re-managing windows. This removes the neighbor-monitor transient
+  flash while spawning windows or scrolling focus across a monitor edge.
+- **Tests/docs.** The strut test asserts full-output clips, work-area-contained focused
+  geometry, preserved straddler width/overflow and geometry refit to the full 1280 work
+  area after removing the panel. Docs distinguish work-area layout sizing from
+  full-output-edge clipping.
+
+**Revision 31 (this session):**
+- **Strut-aware work area.** Emerge measures columns against
+  `workspace()->clientArea(MaximizeArea, output)` instead of the raw output bounds,
+  so panels, docks and struts reserve space in layout/sizing (Revision 32 later moved
+  the render clip back to the full output edge). `outputMainPx()` / `outputCrossPx()`
+  and automatic axis selection use the work-area rect, falling back to
+  `output->geometryF()` when it is empty/invalid; `setTileRect()` remains unclamped.
+- **Work-area changes.** Added `Workspace::clientAreaChanged()`, emitted at the end
+  of `Workspace::rearrange()` after the work area/screen areas are updated and
+  windows re-checked. `EmergeLayoutEngine` connects it to a deferred zero-timer
+  reflow so area changes do not re-enter `rearrange()`.
+- **Tests and docs.** LayerShellV1 is enabled in the Emerge integration test
+  connection; a left-docked panel strut test verifies strut-aware layout and preserved
+  straddler width/off-output geometry (extended to full-output clips in Revision 32).
+
 **Revision 30 (this session):**
-- **A focus scroll no longer resizes the previous window.** A partially visible
-  Emerge column keeps its true main-axis extent and slides off the output (niri /
-  umbriel style), clipped at the screen edge and confined to its output via
-  `Window::tiledOutput()`.
-- **Coverage.** New `testStraddlerKeepsWidthOnFocus`,
-  `testVerticalStraddlerKeepsHeight` and `testSecondOutputDiagonalAllowsOverhang`;
-  `testSecondOutputNoBleed` checks that no window bleeds onto a neighbouring
-  output.
+- **True scrolling strip with viewport clips.** Columns stay on one continuous
+  strip at their true size/position, including straddlers, instead of being
+  parked, peeked or clamped. Added `Item::clipRect()` (ancestor-inherited,
+  scene/global coordinates, contained device rounding in
+  `paintedDeviceArea()`), `Window::clipRect()`/`clipRectChanged()` propagated to
+  `WindowItem`, and clip-aware hit-testing, `isOnOutput()` and
+  `windowUnderMouse()`.
+- **Scene enforcement.** `WorkspaceScene` threads a device clip through
+  `Phase2Data` for paint, opaque/damage accumulation, stacking-order/HDR culling,
+  and overlay/underlay candidate search; surfaces cropped by a clip are forced to
+  the composited scene and never directly scanned out.
+- **Emerge layout.** `reflow()` lays out the whole strip continuously, clips
+  visible windows to the output edge, clips tabbed-inactive windows empty, and
+  clears fullscreen windows while skipping their tile geometry. `Tile::outerEdges()`
+  drives the gap margins of off-screen tiles; `Tile::remove()` and the engine clear
+  clips when windows leave the layout. Fullscreen toggles refresh the clip through
+  `TilingController::onWindowFullScreenChanged()`.
+- **Retired parking/peek.** Removed `parkTile`, `peekColumn`,
+  `parkColumnSideways`, `sideParkIsClear`, `outputHasMonitorBelow`,
+  `unionBottomPx`, `Tile::peeked`, the `EmergePeek` / `EmergePeekHeight` /
+  `EmergeParkSideways` / `EmergeSidePeek` config keys, TilingController members,
+  kcfg entries and Kinetic Settings fields; old kwinrc keys are ignored. Hover
+  focus guarding no longer needs a peeked flag because clipped-away geometry is
+  not hit-tested.
+- **Tests.** Replaced the parking/peek and second-output tests with clip-based
+  equivalents and added coverage for straddlers across scroll/focus, tabbed
+  inactive empty clips, clip clearing on maximize/float/remove/layout switch,
+  fullscreen clip clearing, and scroll keeping clips unchanged.
 
 **Revision 29 (this session):**
 - **Locked columns may side-peek.** The sideways-parking loops no longer force a
@@ -880,8 +1022,8 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
   viewport's leading/trailing edge, nearest-to-viewport first, preserving strip
   order and the column's cross layout, so they slide in from the side. Each park
   sweeps the region from the output edge to the parked rect against every other
-  output and falls back to the below-union park when a monitor intersects, so a
-  parked column never lands inside another monitor. Peeked columns keep the bottom peek band unless
+  output and falls back to the below-union park when a monitor intersects, keeping
+  multi-monitor bleed impossible. Peeked columns keep the bottom peek band unless
   sideways parking is on (Revision 24 makes sideways parking take precedence);
   with the key off, parking is unchanged.
 - **Wiring and coverage.** Config read/push in `TilingController`, kcfg and
@@ -913,8 +1055,7 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
   and closing the new active column restores both.
 - **Minimum sizes are now enforced.** The cross-axis distribution applies kiri's
   minimum-size fix-up under both policies; a stack may overflow the column
-  instead of shrinking a window below its minimum. (Straddlers were still
-  clamped then; they now keep their real size and are confined to their output.)
+  instead of shrinking a window below its minimum. Straddlers remain clamped.
   The full cross extent is distributed (the tile system already carves the gaps)
   and the pixel minimum/maximum bounds include the per-position gap trim, so a
   non-zero `GapBetween` no longer leaves a void at the bottom of a stack.
@@ -1063,8 +1204,7 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 
 **Revision 1 (earlier this session):**
 - **Multi-monitor parking**: off-view tiles moved below the union of all outputs
-  (§ 3.2); straddlers clamped to the visible part. (Superseded: straddlers now
-  keep their real size and are confined to their output via `Window::tiledOutput()`.)
+  (§ 3.2); straddlers clamped to the visible part (no neighbor bleed).
 - **First window full width**: `rebalanceColumnWidths()` — one column at `1.0`,
   two at `0.5` each, three or more at `0.5` each so the strip scrolls.
 - **Swap verb**: `moveWindow(window, delta)` swaps the window `delta` positions
@@ -1186,7 +1326,7 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 - **Reverted the park position** to just below the union of all outputs. The
   side-park gave the nicer sideways slide but crossed a neighbouring monitor
   during the animation on multi-monitor setups; the below-union park is
-  topology-safe: a parked column never lands inside another monitor. (Same mechanical fix in either case; the
+  topology-safe and never bleeds. (Same mechanical fix in either case; the
   `geometrychange` effect animates from the previous geometry, so the return
   slides up from the bottom.)
 
@@ -1206,8 +1346,6 @@ Offsets are in relative main-axis units; the view clamp differs by mode family.
 - **Preset-width shortcut**: `TilingController::switchPresetColumnWidth()` plus the
   KGlobalAccel action `Tiling Emerge: Switch Column Width Preset` (no default
   binding).
-- **Center-column shortcut**: `TilingController::centerColumn()` plus the
-  KGlobalAccel action `Tiling Emerge: Center Column` (default `Meta+H`).
 - **Kinetic Settings**: `Emerge` added to the layout lists; a new **Emerge**
   section on the tiling page exposes strip direction, centering, preset widths /
   heights, respect-minimum-size and center-short-columns. The compositor now reads

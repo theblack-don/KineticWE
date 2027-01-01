@@ -263,8 +263,10 @@ void WaylandWindow::updateGeometry(const RectF &rect)
         // a large window across multiple outputs does not leave it assigned
         // to an intermediate output.
         m_output = moveResizeOutput();
-    } else {
-        m_output = tiledOutput() ? tiledOutput() : workspace()->outputAt(rect.center());
+    } else if (!isOffscreenTiled()) {
+        // Offscreen tiled windows stay pinned to the output of the engine
+        // that owns them even when their geometry overhangs a neighbour output.
+        m_output = workspace()->outputAt(rect.center());
     }
     updateWindowRules(Rules::Position | Rules::Size);
 

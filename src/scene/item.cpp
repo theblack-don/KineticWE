@@ -8,9 +8,7 @@
 #include "core/outputlayer.h"
 #include "core/pixelgrid.h"
 #include "scene/scene.h"
-#include "scene/windowitem.h"
 #include "utils/common.h"
-#include "window.h"
 #include "workspace.h"
 
 namespace KWin
@@ -361,7 +359,16 @@ Rect Item::paintedDeviceArea(RenderView *view, const RectF &rect) const
 
         snapped.translate((item->position() * scale).toPoint());
     }
-    return view->mapToDeviceCoordinatesAligned(snapped.scaled(1.0 / scale)) & view->deviceRect();
+    Rect ret = view->mapToDeviceCoordinatesAligned(snapped.scaled(1.0 / scale)) & view->deviceRect();
+    for (const Item *item = this; item && !ret.isEmpty(); item = item->parentItem()) {
+        if (const std::optional<RectF> &clip = item->m_clipRect) {
+            if (clip->isEmpty()) {
+                return Rect();
+            }
+            ret &= view->mapToDeviceCoordinates(*clip).roundedIn() & view->deviceRect();
+        }
+    }
+    return ret;
 }
 
 Region Item::paintedDeviceArea(RenderView *view, const RegionF &region) const
@@ -443,41 +450,14 @@ void Item::scheduleRepaint(RenderView *view, const RegionF &region)
     }
 }
 
-// The output the window owning this item is confined to, or null.
-static LogicalOutput *confinedOutput(const Item *item)
-{
-    for (; item; item = item->parentItem()) {
-        if (const auto windowItem = qobject_cast<const WindowItem *>(item)) {
-            const Window *window = windowItem->window();
-            return window ? window->tiledOutput() : nullptr;
-        }
-    }
-    return nullptr;
-}
-
-// Whether a view renders a whole output other than the one @a confined to.
-static bool isConfinedAway(RenderView *view, LogicalOutput *confined)
-{
-    if (!confined) {
-        return false;
-    }
-    const auto sceneView = qobject_cast<SceneView *>(view);
-    if (!sceneView) {
-        return false;
-    }
-    const LogicalOutput *output = sceneView->confinementOutput();
-    return output && output != confined;
-}
-
 void Item::scheduleRepaintInternal(const RegionF &region)
 {
     if (Q_UNLIKELY(!m_scene)) {
         return;
     }
     const QList<RenderView *> views = m_scene->views();
-    LogicalOutput *confined = confinedOutput(this);
     for (RenderView *view : views) {
-        if (!view->shouldRenderItem(this) || isConfinedAway(view, confined)) {
+        if (!view->shouldRenderItem(this)) {
             continue;
         }
         const Region dirtyRegion = paintedDeviceArea(view, region);
@@ -494,9 +474,8 @@ void Item::scheduleMoveRepaint(Item *originallyMovedItem)
         return;
     }
     const QList<RenderView *> views = m_scene->views();
-    LogicalOutput *confined = confinedOutput(this);
     for (RenderView *view : views) {
-        if (!view->shouldRenderItem(this) || isConfinedAway(view, confined)) {
+        if (!view->shouldRenderItem(this)) {
             continue;
         }
         const Region dirtyRegion = paintedDeviceArea(view, rect());
@@ -552,9 +531,8 @@ void Item::scheduleSceneRepaintInternal(const RegionF &region)
         return;
     }
     const QList<RenderView *> views = m_scene->views();
-    LogicalOutput *confined = confinedOutput(this);
     for (RenderView *view : views) {
-        if ((!view->shouldRenderItem(this) && !view->shouldRenderHole(this)) || isConfinedAway(view, confined)) {
+        if (!view->shouldRenderItem(this) && !view->shouldRenderHole(this)) {
             continue;
         }
         const Region dirtyRegion = paintedDeviceArea(view, region);
@@ -639,6 +617,21 @@ void Item::setBorderRadius(const BorderRadius &radius)
         m_borderRadius = radius;
         scheduleRepaint(rect());
     }
+}
+
+std::optional<RectF> Item::clipRect() const
+{
+    return m_clipRect;
+}
+
+void Item::setClipRect(const std::optional<RectF> &sceneRect)
+{
+    if (m_clipRect == sceneRect) {
+        return;
+    }
+    scheduleRepaint(boundingRect());
+    m_clipRect = sceneRect;
+    scheduleRepaint(boundingRect());
 }
 
 void Item::scheduleRepaint(const RectF &region)

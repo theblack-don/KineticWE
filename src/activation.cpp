@@ -423,7 +423,11 @@ Window *Workspace::windowUnderMouse(LogicalOutput *output) const
             continue;
         }
 
-        if (window->frameGeometry().contains(Cursors::self()->mouse()->pos())) {
+        const QPointF cursorPos = Cursors::self()->mouse()->pos();
+        if (const auto clip = window->clipRect(); clip && !clip->contains(cursorPos)) {
+            continue;
+        }
+        if (window->frameGeometry().contains(cursorPos)) {
             return window;
         }
     }

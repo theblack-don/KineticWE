@@ -661,6 +661,9 @@ public:
     BorderRadius borderRadius() const;
     void setBorderRadius(const BorderRadius &radius);
 
+    std::optional<RectF> clipRect() const;
+    void setClipRect(const std::optional<RectF> &rect);
+
     virtual QSizeF minSize() const;
     virtual QSizeF maxSize() const;
     QSizeF size() const;
@@ -881,10 +884,6 @@ public:
      * Returns @c true if the window can accept input at the specified position @a point.
      */
     virtual bool hitTest(const QPointF &point) const;
-    /**
-     * Returns @c true if @a point lies outside the output this window is confined to.
-     */
-    bool isOutsideTiledOutput(const QPointF &point) const;
 
     /**
      * The window has a popup grab. This means that when it got mapped the
@@ -1137,16 +1136,10 @@ public:
     Tile *tile() const;
     void commitTile(Tile *tile);
     Tile *requestedTile() const;
+    bool isOffscreenTiled() const;
     void requestTile(Tile *tile);
     void forgetTile(Tile *tile);
     void setTileCompatibility(Tile *tile);
-
-    /**
-     * The output a scrolling-layout tile confines this window to, or null.
-     * When set, the window is neither painted nor hit-tested outside it.
-     */
-    LogicalOutput *tiledOutput() const;
-    void setTiledOutput(LogicalOutput *output);
 
     TilingState &tilingState();
     const TilingState &tilingState() const;
@@ -1527,6 +1520,7 @@ Q_SIGNALS:
     void tagChanged();
     void descriptionChanged();
     void borderRadiusChanged();
+    void clipRectChanged();
     void excludeFromCaptureChanged();
     void decorationPolicyChanged();
     void tilingBorderChanged();
@@ -1817,6 +1811,7 @@ protected:
     bool m_hiddenByShowDesktop = false;
 
     BorderRadius m_borderRadius;
+    std::optional<RectF> m_clipRect;
 
     qreal m_nextTargetScale = 1;
     qreal m_targetScale = 1;
@@ -1825,8 +1820,6 @@ protected:
 
     int m_refCount = 1;
     QUuid m_internalId;
-    // Must outlive m_windowItem: item teardown reaches tiledOutput() via confinedOutput().
-    QPointer<LogicalOutput> m_tiledOutput;
     std::unique_ptr<WindowItem> m_windowItem;
     std::unique_ptr<Shadow> m_shadow;
     QString resource_name;

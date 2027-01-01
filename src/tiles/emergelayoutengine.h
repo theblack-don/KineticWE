@@ -34,7 +34,7 @@ class Window;
  * way a bounded tiling layout does.
  *
  * A column holds a stack of tiles; with EmergeColumnDisplay::Tabbed only the
- * active tile is shown and the rest are parked off-view.
+ * active tile is shown and the rest are clipped away.
  *
  * Coordinates are relative to the output's client area: the main axis (along
  * the strip) and the cross axis (within a column) each span [0,1]. The view is
@@ -94,9 +94,9 @@ struct EmergeColumnWidth
     /// True while an app width rule still owns this width. Any manual width
     /// change clears it, so later config edits no longer live-apply.
     bool ruleOwned = false;
-    /// Locked 100% app-rule column: always a full viewport, never resized or
-    /// peeked, and the view snaps to one side of it. Cleared when the rule is
-    /// removed or lowered below 100%.
+    /// Locked 100% app-rule column: always a full viewport, never resized, and
+    /// the view snaps to one side of it. Cleared when the rule is removed or
+    /// lowered below 100%.
     bool fullWidth = false;
 };
 
@@ -193,7 +193,6 @@ public:
     void moveColumnLeft() override;
     void moveColumnRight() override;
     void switchPresetColumnWidth() override;
-    void centerColumn() override;
 
     /// Scroll the strip to the column holding @p window, if it is a strip
     /// tile. Called by TilingController when compositor focus changes, so the
@@ -214,6 +213,8 @@ public:
     /// Re-check the width rule for a window whose class arrived after tiling.
     /// No-op unless the window still sits alone in a never-touched column.
     void refreshWindowWidthRule(Window *window);
+    /// Re-apply the strip clip for a window after a fullscreen toggle.
+    void refreshWindowClip(Window *window);
 
     bool supportsPerTileResize() const override
     {
@@ -245,22 +246,10 @@ public:
     void setEmergeAlwaysCenterSingleColumn(bool enabled);
     /// Open new columns in tabbed display mode.
     void setEmergeTabbedByDefault(bool enabled);
-    /// Bottom peek band. When enabled, columns scrolled fully off the strip
-    /// show a sliver of themselves in a band along the bottom of the work area
-    /// instead of being parked out of sight. Suppressed automatically when
-    /// another output sits directly below (the peek would draw onto it).
-    void setEmergePeek(bool enabled);
-    /// Height of the peek band in pixels (0 disables peeking).
-    void setEmergePeekHeightPx(int heightPx);
-    /// Park fully off-view columns just beyond the strip's leading/trailing
-    /// edge (Kiri-like sideways slide) instead of below every output. Any
-    /// column whose swept parking region touches another output falls back to
-    /// the below-union park.
-    void setEmergeParkSideways(bool enabled);
-    /// When sideways parking is on, show the part of the parked column that
-    /// fits in the outer gap/strut instead of hiding it fully. No effect when
-    /// sideways parking is off.
-    void setEmergeSidePeek(bool enabled);
+    /// Only allow mouse-hover/delayed focus when the window is fully in view.
+    void setEmergeHoverFocusFullyVisible(bool enabled);
+    /// Whether hover focus may activate @p window.
+    bool allowsHoverFocus(const Window *window) const;
 
 private:
     // Strip geometry (all in relative [0,1] units of the client area).
@@ -310,32 +299,14 @@ private:
 
     RectF makeRect(qreal mainPos, qreal crossPos, qreal mainExtent, qreal crossExtent) const;
     Qt::Orientation effectiveAxis() const;
+    RectF workAreaRect() const;
+    RectF layoutAreaRect() const;
+    RectF outputClipRect() const;
+    void pinWindowOutput(Window *window);
     qreal outputMainPx() const;
     qreal outputCrossPx() const;
 
-    /// Place a tile: park it below every output when it is fully off-view, lay
-    /// out a straddler at its true rect (confinement is enforced by
-    /// Window::tiledOutput), or lay it out normally.
-    void setTileRect(CustomTile *leaf, qreal mainPos, qreal crossPos, qreal mainExtent, qreal crossExtent,
-                     int unionBottom);
-    /// Move a tile to the region just below the union of all outputs, where no
-    /// monitor can draw it (no neighbour bleed on any multi-monitor layout).
-    void parkTile(CustomTile *leaf, qreal mainExtent, qreal crossExtent, int unionBottom);
-    /// Lay a fully off-view column into the bottom peek band at @p mainPos with
-    /// a slot @p mainExtent wide. The column keeps its full cross layout but is
-    /// shifted down so only its top @p peekFrac sits inside the work area.
-    void peekColumn(int columnIndex, qreal mainPos, qreal mainExtent, qreal peekFrac, int unionBottom);
-    /// True when the region swept from the viewport edge to the parked column
-    /// (the parked rect included) does not touch any other output.
-    bool sideParkIsClear(Qt::Edge side, qreal parkMainPos, qreal mainExtent) const;
-    /// Park a fully off-view column just beyond @p parkMainPos, keeping the
-    /// column's cross layout so it slides in from the side on the next focus.
-    void parkColumnSideways(int columnIndex, qreal parkMainPos, qreal mainExtent, qreal crossScale);
-    /// True when another output overlaps this one's horizontal span and starts
-    /// at or below its bottom edge, so a peek would be drawn onto that monitor.
-    bool outputHasMonitorBelow() const;
-    /// Bottom edge (global) of the union of every output's geometry.
-    int unionBottomPx() const;
+    void setTileRect(CustomTile *leaf, qreal mainPos, qreal crossPos, qreal mainExtent, qreal crossExtent);
     void ensureAxisShortcutRegistered();
     QPointer<QAction> m_wheelForwardAction;
 
@@ -375,10 +346,6 @@ private:
     QList<qreal> m_presetWindowHeights{1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0};
     QHash<QString, qreal> m_appWidthRules;
     int m_axisSetting = 0; // 0 auto, 1 horizontal, 2 vertical
-    bool m_peekEnabled = false;
-    int m_peekHeightPx = 48;
-    bool m_parkSideways = true;
-    bool m_sidePeek = true;
     ColumnPolicy m_columnPolicy = ColumnPolicy::Kweri;
     ScrollMode m_scrollMode = ScrollMode::Lazy;
     qreal m_defaultColumnExtent = 0.5;
@@ -386,6 +353,7 @@ private:
     bool m_centerGridWhenFits = false;
     bool m_alwaysCenterSingleColumn = false;
     bool m_tabbedByDefault = false;
+    bool m_hoverFocusFullyVisible = false;
 
     // Drag-move bookkeeping. The source column/tile indices are captured at
     // drag start (like ColumnsLayoutEngine) so insertWindow() can locate the

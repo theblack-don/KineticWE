@@ -460,7 +460,7 @@ void InternalWindow::commitGeometry(const RectF &rect)
         return;
     }
 
-    m_output = tiledOutput() ? tiledOutput() : workspace()->outputAt(rect.center());
+    m_output = workspace()->outputAt(rect.center());
 
     if (oldClientGeometry != m_clientGeometry) {
         Q_EMIT bufferGeometryChanged(oldClientGeometry);

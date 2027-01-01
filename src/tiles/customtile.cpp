@@ -58,8 +58,8 @@ void CustomTile::setRelativeGeometry(const RectF &geom)
 
     // A scrolling tile may be positioned beyond the output edge, so it opts out
     // of the on-screen clamp and the out-of-bounds refusal below (see
-    // Tile::allowOffscreen). Bounded layouts leave the flag clear and keep the
-    // historical behaviour byte-for-byte.
+    // Tile::allowOffscreen); the scene clips it at the output instead. Bounded
+    // layouts leave the flag clear and keep the historical behaviour byte-for-byte.
     RectF finalGeom = m_allowOffscreen ? geom : geom.intersected(RectF(0, 0, 1, 1));
     finalGeom.setWidth(std::max(finalGeom.width(), minimumSize().width()));
     finalGeom.setHeight(std::max(finalGeom.height(), minimumSize().height()));

@@ -553,6 +553,16 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
     });
     f.push_back(Field{
         .group = "Tiling",
+        .key = "EmergeHoverFocusFullyVisible",
+        .control = ControlKind::Toggle,
+        .title = "Emerge: only hover-focus fully visible windows",
+        .subtitle = "Partial or off-view columns ignore mouse-hover/focus-follows-mouse; click or "
+                    "keybind focus still works",
+        .pageGroup = "Emerge",
+        .fallback = Value{false},
+    });
+    f.push_back(Field{
+        .group = "Tiling",
         .key = "EmergePresetColumnWidths",
         .control = ControlKind::Text,
         .title = "Emerge: column width presets",
@@ -577,62 +587,14 @@ const std::vector<TilingPage::Field>& TilingPage::fields() {
     });
     f.push_back(Field{
         .group = "Tiling",
-        .key = "EmergePeek",
-        .control = ControlKind::Toggle,
-        .title = "Emerge: peek off-screen windows",
-        .subtitle = "Show a sliver of the columns scrolled off the strip in a band at the bottom "
-                    "instead of hiding them; suppressed when a monitor sits directly below, and "
-                    "ignored while sideways parking is enabled",
-        .pageGroup = "Emerge",
-        .fallback = Value{false},
-    });
-    f.push_back(Field{
-        .group = "Tiling",
-        .key = "EmergePeekHeight",
-        .control = ControlKind::Slider,
-        .title = "Emerge: peek band height",
-        .subtitle = "Height of the bottom peek band in pixels",
-        .pageGroup = "Emerge",
-        .maxValue = 1000.0,
-        .integerValue = true,
-        .valueSuffix = " px",
-        .fallback = Value{48},
-    });
-    f.push_back(Field{
-        .group = "Tiling",
-        .key = "EmergeParkSideways",
-        .control = ControlKind::Toggle,
-        .title = "Emerge: park off-screen columns sideways",
-        .subtitle = "Park fully off-screen columns just beyond the strip's leading and trailing edges "
-                    "so they slide in from the side instead of from below; a column whose parking "
-                    "region would cross another monitor falls back to below-output parking. The "
-                    "bottom peek band is ignored while this is enabled",
-        .pageGroup = "Emerge",
-        .fallback = Value{true},
-    });
-    f.push_back(Field{
-        .group = "Tiling",
-        .key = "EmergeSidePeek",
-        .control = ControlKind::Toggle,
-        .title = "Emerge: side-peek into the outer gap",
-        .subtitle = "While sideways parking is enabled, show the part of a parked column that fits "
-                    "in the outer gap or strut, minus the between-tile gap so normal tile spacing "
-                    "is preserved; a gap smaller than the between-tile gap hides it fully, and this "
-                    "has no effect when sideways parking is off",
-        .pageGroup = "Emerge",
-        .fallback = Value{true},
-    });
-    f.push_back(Field{
-        .group = "Tiling",
         .key = "EmergeAppWidths",
         .control = ControlKind::EmergeAppWidths,
         .title = "Emerge: app column widths",
         .subtitle = "Open a matching app at a fixed column width. The window class is matched exactly "
                     "(case-insensitive); applies to open and newly opened windows, and a manual resize "
                     "overrides it. A 100% rule locks the column to the full work area instead: manual "
-                    "resizing, presets and ratio shortcuts cannot override it. A hidden locked column "
-                    "may still side-peek in the outer gap but never enters the tiled area; while it "
-                    "is hidden a lone visible normal column fills the tiled width.",
+                    "resizing, presets and ratio shortcuts cannot override it. While a locked column is "
+                    "out of view a lone visible normal column fills the tiled width.",
         .pageGroup = "Emerge",
         .fallback = Value{std::vector<std::string>{}},
     });

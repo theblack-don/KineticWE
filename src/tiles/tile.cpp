@@ -47,13 +47,6 @@ Tile::~Tile()
     }
 
     if (m_tiling->tearingDown()) {
-        if (m_allowOffscreen) {
-            for (Window *window : std::as_const(m_windows)) {
-                if (window->tiledOutput() == m_tiling->output()) {
-                    window->setTiledOutput(nullptr);
-                }
-            }
-        }
         return;
     }
 
@@ -158,6 +151,24 @@ RectF Tile::relativeGeometry() const
 
 RectF Tile::absoluteGeometry() const
 {
+    if (m_allowOffscreen) {
+        const RectF workArea = workspace()->clientArea(MaximizeArea, m_tiling->output());
+        const qreal left = std::max(qreal(0.0), m_gapMargins.left());
+        const qreal top = std::max(qreal(0.0), m_gapMargins.top());
+        const qreal right = std::max(qreal(0.0), m_gapMargins.right());
+        const qreal bottom = std::max(qreal(0.0), m_gapMargins.bottom());
+        RectF geom = workArea;
+        const RectF inset(workArea.x() + left, workArea.y() + top,
+                          workArea.width() - left - right, workArea.height() - top - bottom);
+        if (inset.isValid() && inset.width() > 1.0 && inset.height() > 1.0) {
+            geom = inset;
+        }
+        return RectF(std::round(geom.x() + m_relativeGeometry.x() * geom.width()),
+                     std::round(geom.y() + m_relativeGeometry.y() * geom.height()),
+                     std::round(m_relativeGeometry.width() * geom.width()),
+                     std::round(m_relativeGeometry.height() * geom.height()));
+    }
+
     const RectF geom = workspace()->clientArea(MaximizeArea, m_tiling->output());
     return RectF(std::round(geom.x() + m_relativeGeometry.x() * geom.width()),
                  std::round(geom.y() + m_relativeGeometry.y() * geom.height()),
@@ -176,6 +187,19 @@ RectF Tile::absoluteGeometryInScreen() const
 
 RectF Tile::windowGeometry() const
 {
+    // A scrolling tile may sit beyond the output edge; keep its true geometry
+    // instead of clipping it to the output (which would collapse an off-screen
+    // window to an empty rect). Bounded layouts never set the flag.
+    if (m_allowOffscreen) {
+        const auto geom = absoluteGeometry();
+        QMarginsF effectiveMargins;
+        effectiveMargins.setLeft(m_outerEdges.testFlag(Qt::LeftEdge) ? 0.0 : m_gapBetween / 2.0);
+        effectiveMargins.setTop(m_outerEdges.testFlag(Qt::TopEdge) ? 0.0 : m_gapBetween / 2.0);
+        effectiveMargins.setRight(m_outerEdges.testFlag(Qt::RightEdge) ? 0.0 : m_gapBetween / 2.0);
+        effectiveMargins.setBottom(m_outerEdges.testFlag(Qt::BottomEdge) ? 0.0 : m_gapBetween / 2.0);
+        return geom - effectiveMargins;
+    }
+
     // Apply half of the between-tile gap on shared edges and the configured
     // edge margins on screen edges.
     QMarginsF effectiveMargins;
@@ -183,14 +207,7 @@ RectF Tile::windowGeometry() const
     effectiveMargins.setTop(m_relativeGeometry.top() > 0.0 ? m_gapBetween / 2.0 : m_gapMargins.top());
     effectiveMargins.setRight(m_relativeGeometry.right() < 1.0 ? m_gapBetween / 2.0 : m_gapMargins.right());
     effectiveMargins.setBottom(m_relativeGeometry.bottom() < 1.0 ? m_gapBetween / 2.0 : m_gapMargins.bottom());
-
     const auto geom = absoluteGeometry();
-    // A scrolling tile may sit beyond the output edge; keep its true geometry
-    // instead of clipping it to the output (which would collapse an off-screen
-    // window to an empty rect). Bounded layouts never set the flag.
-    if (m_allowOffscreen) {
-        return geom - effectiveMargins;
-    }
     return geom.intersected(m_tiling->output()->geometryF()) - effectiveMargins;
 }
 
@@ -234,24 +251,17 @@ bool Tile::allowOffscreen() const
 
 void Tile::setAllowOffscreen(bool allow)
 {
-    if (m_allowOffscreen == allow) {
-        return;
-    }
     m_allowOffscreen = allow;
-    // The flag may change while windows are already managed.
-    for (Window *window : std::as_const(m_windows)) {
-        window->setTiledOutput(allow ? m_tiling->output() : nullptr);
-    }
 }
 
-bool Tile::peeked() const
+Qt::Edges Tile::outerEdges() const
 {
-    return m_peeked;
+    return m_outerEdges;
 }
 
-void Tile::setPeeked(bool peeked)
+void Tile::setOuterEdges(Qt::Edges edges)
 {
-    m_peeked = peeked;
+    m_outerEdges = edges;
 }
 
 bool Tile::isLayout() const
@@ -539,11 +549,6 @@ void Tile::add(Window *window)
 {
     Q_ASSERT(!m_windows.contains(window));
     m_windows.append(window);
-    // Confine windows of scrolling (offscreen) tiles to this output, so they
-    // are not painted on or hit-tested from neighbouring outputs.
-    if (m_allowOffscreen) {
-        window->setTiledOutput(m_tiling->output());
-    }
 
     Q_EMIT windowAdded(window);
     Q_EMIT windowsChanged();
@@ -554,11 +559,8 @@ bool Tile::remove(Window *window)
     if (!m_windows.removeOne(window)) {
         return false;
     }
-    // The window may already be tiled on another output; keep that confinement.
-    if (m_allowOffscreen && window->tiledOutput() == m_tiling->output()) {
-        window->setTiledOutput(nullptr);
-    }
 
+    window->setClipRect(std::nullopt);
     Q_EMIT windowRemoved(window);
     Q_EMIT windowsChanged();
     return true;

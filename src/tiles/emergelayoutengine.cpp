@@ -20,6 +20,7 @@
 
 #include <QDebug>
 #include <QAction>
+#include <QTimer>
 
 #include <algorithm>
 #include <utility>
@@ -34,19 +35,10 @@ constexpr qreal MinCrossShare = 0.02;
 constexpr qreal MinWeight = 0.1;
 constexpr qreal MaxWeight = 10.0;
 constexpr qreal DefaultWeight = 1.0;
-/// At most this many off-view columns show in the bottom peek band. The nearest
-/// ones to the viewport are chosen; any further down the strip stay parked so
-/// the band can never crowd into unreadable slivers.
-constexpr int MaxPeekedColumns = 2;
 
 /// One-pixel tolerance expressed in relative units, matching PlasmaZones'
 /// preset-cycle allowance for fractional-scale rounding.
 constexpr qreal PresetEpsilon = 0.001;
-
-/// Distance a parked window sits below the union of all outputs. Small on
-/// purpose: just past the bottom-most monitor keeps coordinates sane for KWin
-/// while still landing in a region that belongs to no monitor.
-constexpr qreal ParkMargin = 16.0;
 
 /// The nearest entry of @p presets to @p fraction, or @p fallback when empty.
 qreal nearestPreset(const QList<qreal> &presets, qreal fraction, qreal fallback = 0.5)
@@ -105,16 +97,53 @@ int cyclePresetIndexByExtent(const QList<qreal> &presets, qreal current, int del
 EmergeLayoutEngine::EmergeLayoutEngine(QObject *parent)
     : LayoutEngine(parent)
 {
+    if (Workspace *ws = Workspace::self()) {
+        connect(ws, &Workspace::clientAreaChanged, this, [this]() {
+            QTimer::singleShot(0, this, [this]() {
+                reflow();
+            });
+        });
+    }
 }
 
-EmergeLayoutEngine::~EmergeLayoutEngine() = default;
+EmergeLayoutEngine::~EmergeLayoutEngine()
+{
+    for (const EmergeColumn &col : std::as_const(m_columns)) {
+        for (const EmergeTile &tile : col.tiles) {
+            if (tile.leaf) {
+                for (Window *window : tile.leaf->windows()) {
+                    window->setClipRect(std::nullopt);
+                }
+            }
+        }
+    }
+}
 
 void EmergeLayoutEngine::attach(RootTile *root)
 {
+    if (m_root) {
+        disconnect(m_root.data(), nullptr, this, nullptr);
+    }
+    for (const EmergeColumn &col : std::as_const(m_columns)) {
+        for (const EmergeTile &tile : col.tiles) {
+            if (tile.leaf) {
+                for (Window *window : tile.leaf->windows()) {
+                    window->setClipRect(std::nullopt);
+                }
+            }
+        }
+    }
+
     m_root = root;
     if (!m_root) {
         return;
     }
+    connect(m_root.data(), &Tile::gapMarginsChanged, this, [this]() {
+        reflow();
+    });
+    connect(m_root.data(), &Tile::gapBetweenChanged, this, [this]() {
+        reflow();
+    });
 
     // Take full ownership of the root tile: remove any pre-existing default
     // layout children so they cannot fight the strip's geometry, and make the
@@ -141,6 +170,65 @@ void EmergeLayoutEngine::attach(RootTile *root)
 
 // ── Geometry helpers ────────────────────────────────────────────────────────
 
+RectF EmergeLayoutEngine::workAreaRect() const
+{
+    if (!m_root) {
+        return RectF();
+    }
+    LogicalOutput *output = m_root->manager()->output();
+    if (!output) {
+        return RectF();
+    }
+    const RectF area = workspace()->clientArea(MaximizeArea, output);
+    if (area.isEmpty()) {
+        return output->geometryF();
+    }
+    return area;
+}
+
+RectF EmergeLayoutEngine::layoutAreaRect() const
+{
+    const RectF area = workAreaRect();
+    if (!m_root || area.isEmpty()) {
+        return area;
+    }
+    const QMarginsF margins = m_root->gapMargins();
+    const qreal left = qMax(qreal(0.0), margins.left());
+    const qreal top = qMax(qreal(0.0), margins.top());
+    const qreal right = qMax(qreal(0.0), margins.right());
+    const qreal bottom = qMax(qreal(0.0), margins.bottom());
+    const RectF inset(area.x() + left, area.y() + top,
+                      area.width() - left - right, area.height() - top - bottom);
+    if (!inset.isValid() || inset.width() <= 1.0 || inset.height() <= 1.0) {
+        return area;
+    }
+    return inset;
+}
+
+void EmergeLayoutEngine::pinWindowOutput(Window *window)
+{
+    if (!window || !m_root) {
+        return;
+    }
+    if (LogicalOutput *output = m_root->manager()->output()) {
+        window->setOutput(output);
+        window->setMoveResizeOutput(output);
+    }
+}
+
+RectF EmergeLayoutEngine::outputClipRect() const
+{
+    if (!m_root) {
+        return RectF();
+    }
+    LogicalOutput *output = m_root->manager()->output();
+    if (!output) {
+        return RectF();
+    }
+    const RectF geometry = output->geometryF();
+    return geometry.isEmpty() ? RectF() : geometry;
+}
+
 Qt::Orientation EmergeLayoutEngine::effectiveAxis() const
 {
     if (m_axisSetting == 1) {
@@ -152,7 +240,7 @@ Qt::Orientation EmergeLayoutEngine::effectiveAxis() const
     if (!m_root) {
         return Qt::Horizontal;
     }
-    const RectF geom = m_root->manager()->output()->geometryF();
+    const RectF geom = layoutAreaRect();
     return geom.width() >= geom.height() ? Qt::Horizontal : Qt::Vertical;
 }
 
@@ -161,7 +249,7 @@ qreal EmergeLayoutEngine::outputMainPx() const
     if (!m_root) {
         return 0.0;
     }
-    const RectF geom = m_root->manager()->output()->geometryF();
+    const RectF geom = layoutAreaRect();
     // Resolve the orientation directly: early lifecycle paths (the first
     // addWindow, openColumnAt, scrollerOffsetFor) run before the reflow that
     // refreshes m_axis, and must still agree with the min/max helpers.
@@ -173,7 +261,7 @@ qreal EmergeLayoutEngine::outputCrossPx() const
     if (!m_root) {
         return 0.0;
     }
-    const RectF geom = m_root->manager()->output()->geometryF();
+    const RectF geom = layoutAreaRect();
     return effectiveAxis() == Qt::Horizontal ? geom.height() : geom.width();
 }
 
@@ -183,242 +271,12 @@ RectF EmergeLayoutEngine::makeRect(qreal mainPos, qreal crossPos, qreal mainExte
                                     : RectF(crossPos, mainPos, crossExtent, mainExtent);
 }
 
-int EmergeLayoutEngine::unionBottomPx() const
-{
-    if (!m_root) {
-        return 0;
-    }
-    // The strip's own client area is the floor, so even a single-output session
-    // (or a degenerate output list) still parks below the working screen.
-    const RectF own = workspace()->clientArea(MaximizeArea, m_root->manager()->output());
-    int bottom = qRound(own.y() + own.height());
-    const auto outputs = workspace()->outputs();
-    for (LogicalOutput *output : outputs) {
-        if (!output) {
-            continue;
-        }
-        const RectF geometry = output->geometryF();
-        bottom = qMax(bottom, qRound(geometry.y() + geometry.height()));
-    }
-    return bottom;
-}
-
-void EmergeLayoutEngine::parkTile(CustomTile *leaf, qreal mainExtent, qreal crossExtent, int unionBottom)
-{
-    if (!leaf || !m_root) {
-        return;
-    }
-    // A parked tile is off every output and must never take hover focus.
-    leaf->setPeeked(false);
-    const RectF area = workspace()->clientArea(MaximizeArea, m_root->manager()->output());
-    if (area.width() <= 0.0 || area.height() <= 0.0) {
-        return;
-    }
-
-    const qreal width = (m_axis == Qt::Horizontal ? mainExtent : crossExtent) * area.width();
-    const qreal height = (m_axis == Qt::Horizontal ? crossExtent : mainExtent) * area.height();
-
-    // Just below the union of every output — a region that belongs to no monitor,
-    // so KWin cannot draw the window on a neighbour regardless of the monitor
-    // topology. windowGeometry() adds half the between-tile gap to the top edge,
-    // so fold that back out here: otherwise a large configured gap could pull the
-    // parked rect onto a screen.
-    const qreal parkTop = unionBottom + 1.0 + ParkMargin - m_root->gapBetween() / 2.0;
-    const qreal relY = (parkTop - area.y()) / area.height();
-
-    leaf->setRelativeGeometry(RectF(0.0, relY, width / area.width(), height / area.height()));
-}
-
-bool EmergeLayoutEngine::outputHasMonitorBelow() const
-{
-    if (!m_root) {
-        return false;
-    }
-    LogicalOutput *self = m_root->manager()->output();
-    if (!self) {
-        return false;
-    }
-    const RectF own = self->geometryF();
-    const qreal ownBottom = own.y() + own.height();
-    const auto outputs = workspace()->outputs();
-    for (LogicalOutput *output : outputs) {
-        if (!output || output == self) {
-            continue;
-        }
-        const RectF geom = output->geometryF();
-        // A monitor whose top edge is at/under our bottom and which overlaps our
-        // horizontal span would render the part of the peek that hangs below.
-        if (geom.y() + 1.0 >= ownBottom
-            && geom.x() < own.x() + own.width()
-            && geom.x() + geom.width() > own.x()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void EmergeLayoutEngine::peekColumn(int columnIndex, qreal mainPos, qreal mainExtent, qreal peekFrac,
-                                    int unionBottom)
-{
-    if (columnIndex < 0 || columnIndex >= m_columns.size() || peekFrac <= 0.0) {
-        return;
-    }
-    EmergeColumn &col = m_columns[columnIndex];
-    if (col.tiles.isEmpty()) {
-        return;
-    }
-
-    // The column keeps its full cross layout; the whole stack is shifted down so
-    // only its top `peekFrac` sits inside the work area and the rest runs off the
-    // bottom edge. The leaves are off-screen tiles, so the below-output part is
-    // allowed; on a monitor directly below peeking is suppressed entirely.
-    const qreal top = 1.0 - peekFrac;
-    if (col.display == EmergeColumnDisplay::Tabbed) {
-        const int active = qBound(0, col.activeTileIdx, int(col.tiles.size()) - 1);
-        for (int ti = 0; ti < col.tiles.size(); ++ti) {
-            CustomTile *leaf = col.tiles.at(ti).leaf;
-            if (!leaf) {
-                continue;
-            }
-            if (ti == active) {
-                leaf->setPeeked(true);
-                leaf->setRelativeGeometry(makeRect(mainPos, top, mainExtent, 1.0));
-            } else {
-                parkTile(leaf, mainExtent, 1.0, unionBottom);
-            }
-        }
-        return;
-    }
-
-    QList<qreal> heights;
-    resolveCrossExtents(col, heights);
-    qreal cross = top;
-    for (int ti = 0; ti < col.tiles.size(); ++ti) {
-        CustomTile *leaf = col.tiles.at(ti).leaf;
-        const qreal height = heights.value(ti, 1.0);
-        if (leaf) {
-            leaf->setPeeked(true);
-            leaf->setRelativeGeometry(makeRect(mainPos, cross, mainExtent, height));
-        }
-        cross += height;
-    }
-}
-
-bool EmergeLayoutEngine::sideParkIsClear(Qt::Edge side, qreal parkMainPos, qreal mainExtent) const
-{
-    if (!m_root) {
-        return false;
-    }
-    LogicalOutput *self = m_root->manager()->output();
-    if (!self) {
-        return false;
-    }
-    const RectF area = workspace()->clientArea(MaximizeArea, self);
-    if (area.width() <= 0.0 || area.height() <= 0.0) {
-        return false;
-    }
-
-    // Sweep the whole region from the viewport edge to the parked rect (and
-    // the rect itself) across the full cross extent, so the check is
-    // conservative about a neighbouring monitor along the strip axis.
-    const bool horizontal = effectiveAxis() == Qt::Horizontal;
-    const bool leading = side == Qt::LeftEdge || side == Qt::TopEdge;
-    const qreal from = leading ? parkMainPos : 1.0;
-    const qreal to = leading ? 0.0 : parkMainPos + mainExtent;
-    const qreal lowRel = qMin(from, to);
-    const qreal highRel = qMax(from, to);
-
-    RectF swept;
-    if (horizontal) {
-        swept = RectF(area.x() + lowRel * area.width(), area.y(),
-                      (highRel - lowRel) * area.width(), area.height());
-    } else {
-        swept = RectF(area.x(), area.y() + lowRel * area.height(),
-                      area.width(), (highRel - lowRel) * area.height());
-    }
-
-    const auto outputs = workspace()->outputs();
-    for (LogicalOutput *output : outputs) {
-        if (!output || output == self) {
-            continue;
-        }
-        if (output->geometryF().intersects(swept)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-void EmergeLayoutEngine::parkColumnSideways(int columnIndex, qreal parkMainPos, qreal mainExtent,
-                                            qreal crossScale)
-{
-    if (columnIndex < 0 || columnIndex >= m_columns.size()) {
-        return;
-    }
-    EmergeColumn &col = m_columns[columnIndex];
-    if (col.tiles.isEmpty()) {
-        return;
-    }
-
-    // A side-peeked column keeps a sliver inside the work area; flag those
-    // tiles as peeked so hovering the sliver cannot steal focus. Locked
-    // full-width columns may side-peek too, but never into the tiled area.
-    const bool visible = parkMainPos + mainExtent > 0.0 && parkMainPos < 1.0;
-
-    if (col.display == EmergeColumnDisplay::Tabbed) {
-        const int active = qBound(0, col.activeTileIdx, int(col.tiles.size()) - 1);
-        for (int ti = 0; ti < col.tiles.size(); ++ti) {
-            CustomTile *leaf = col.tiles.at(ti).leaf;
-            if (!leaf) {
-                continue;
-            }
-            if (ti == active) {
-                leaf->setPeeked(visible);
-                leaf->setRelativeGeometry(makeRect(parkMainPos, 0.0, mainExtent, crossScale));
-            } else {
-                parkTile(leaf, mainExtent, crossScale, unionBottomPx());
-            }
-        }
-        return;
-    }
-
-    // Keep the column's own cross layout so it slides in from the side as a
-    // whole instead of collapsing to a single tile.
-    QList<qreal> heights;
-    resolveCrossExtents(col, heights);
-    qreal cross = 0.0;
-    for (int ti = 0; ti < col.tiles.size(); ++ti) {
-        CustomTile *leaf = col.tiles.at(ti).leaf;
-        const qreal height = heights.value(ti, 1.0) * crossScale;
-        if (leaf) {
-            leaf->setPeeked(visible);
-            leaf->setRelativeGeometry(makeRect(parkMainPos, cross, mainExtent, height));
-        }
-        cross += height;
-    }
-}
-
 void EmergeLayoutEngine::setTileRect(CustomTile *leaf, qreal mainPos, qreal crossPos, qreal mainExtent,
-                                     qreal crossExtent, int unionBottom)
+                                     qreal crossExtent)
 {
     if (!leaf) {
         return;
     }
-
-    // A normally-visible tile is never a peek.
-    leaf->setPeeked(false);
-
-    // Fully outside the viewport: park below every output. A rect left at
-    // main >= 1 (or entirely below 0) would land on the neighbouring monitor,
-    // which is exactly the multi-monitor bleed this avoids.
-    if (mainPos + mainExtent <= 0.0 || mainPos >= 1.0) {
-        parkTile(leaf, mainExtent, crossExtent, unionBottom);
-        return;
-    }
-
-    // Partially visible: keep the tile's real position and size. The overhang
-    // is not drawn on the neighbouring output because the window is confined
-    // to this output (Window::tiledOutput), so no cropping is needed here.
     leaf->setRelativeGeometry(makeRect(mainPos, crossPos, mainExtent, crossExtent));
 }
 
@@ -429,17 +287,14 @@ bool EmergeLayoutEngine::isKweriPolicy() const
 
 qreal EmergeLayoutEngine::mainAxisTrimPx() const
 {
-    if (!m_root) {
+    if (!m_root || m_columns.size() <= 1) {
+        // Outer gaps are part of the layout inset, so a lone column has no
+        // main-axis gap trim.
         return 0.0;
     }
-    if (m_columns.size() != 1) {
-        // An interior column loses half a gap on each side; the outermost ones
-        // lose less, so a full gap is a safe upper bound.
-        return m_root->gapBetween();
-    }
-    const QMarginsF margins = m_root->gapMargins();
-    return effectiveAxis() == Qt::Horizontal ? margins.left() + margins.right()
-                                             : margins.top() + margins.bottom();
+    // An interior column loses half a gap on each side; the outermost ones
+    // lose less, so a full gap is a safe upper bound.
+    return m_root->gapBetween();
 }
 
 qreal EmergeLayoutEngine::columnMinExtentRel(const EmergeColumn &col) const
@@ -576,27 +431,17 @@ void EmergeLayoutEngine::resolveCrossExtentsKweri(const EmergeColumn &col, QList
     const qreal crossPx = outputCrossPx();
     const bool horizontal = effectiveAxis() == Qt::Horizontal;
     const qreal gapPx = m_root ? m_root->gapBetween() : 0.0;
-    qreal outerStart = 0.0;
-    qreal outerEnd = 0.0;
-    if (m_root) {
-        const QMarginsF margins = m_root->gapMargins();
-        outerStart = horizontal ? margins.top() : margins.left();
-        outerEnd = horizontal ? margins.bottom() : margins.right();
-    }
 
     QList<qreal> minRel(n, MinCrossShare);
     QList<qreal> maxRel(n, 1.0);
     for (int i = 0; i < n; ++i) {
-        // Tile::windowGeometry() already trims half a gap on every shared edge
-        // and the outer margin on a screen edge, so the window's pixel bounds
-        // must account for that trim before they become extents.
+        // Outer gaps are part of the layout inset; Tile::windowGeometry() only
+        // trims half a gap on shared stack edges.
         qreal extra = gapPx;
         if (n == 1) {
-            extra = outerStart + outerEnd;
-        } else if (i == 0) {
-            extra = outerStart + gapPx / 2.0;
-        } else if (i == n - 1) {
-            extra = outerEnd + gapPx / 2.0;
+            extra = 0.0;
+        } else if (i == 0 || i == n - 1) {
+            extra = gapPx / 2.0;
         }
 
         const EmergeTile &tile = col.tiles.at(i);
@@ -1107,6 +952,17 @@ void EmergeLayoutEngine::addWindow(Window *window)
         return;
     }
 
+    // Offscreen tiles may overhang a neighbour output; keep them logically on
+    // this engine's output so effects and active output tracking stay correct.
+    pinWindowOutput(window);
+
+    // Clip before the leaf can move the window on its first placement.
+    if (window->isFullScreen()) {
+        window->setClipRect(std::nullopt);
+    } else {
+        window->setClipRect(outputClipRect());
+    }
+
     const int prevActive = m_activeColumnIdx;
     const qreal oldViewOffset = viewOffset();
 
@@ -1143,6 +999,7 @@ void EmergeLayoutEngine::addWindow(Window *window)
 
     if (!leaf->manage(window)) {
         qWarning() << "EmergeLayoutEngine: failed to manage window" << window->caption();
+        window->setClipRect(std::nullopt);
         m_columns.removeAt(insertAt);
         m_root->destroyChild(leaf);
         return;
@@ -1319,6 +1176,18 @@ bool EmergeLayoutEngine::endMoveWindow(Window *window, Window *target)
         return false;
     }
 
+    const auto clipBeforeManage = [this](Window *window) {
+        if (!window) {
+            return;
+        }
+        pinWindowOutput(window);
+        if (window->isFullScreen()) {
+            window->setClipRect(std::nullopt);
+        } else {
+            window->setClipRect(outputClipRect());
+        }
+    };
+
     if (target && target != window) {
         const int targetColumn = columnOfWindow(target);
         const int targetTile = tileIndexOfWindow(target);
@@ -1330,7 +1199,9 @@ bool EmergeLayoutEngine::endMoveWindow(Window *window, Window *target)
                 // window is re-adopted rather than left homeless.
                 const qreal oldViewOffset = viewOffset();
                 targetLeaf->unmanage(target);
+                clipBeforeManage(window);
                 targetLeaf->manage(window);
+                clipBeforeManage(target);
                 sourceLeaf->manage(target);
                 // Follow the dragged window to its new column, holding the
                 // viewport still so the two windows visibly exchange slots.
@@ -1348,6 +1219,7 @@ bool EmergeLayoutEngine::endMoveWindow(Window *window, Window *target)
     // No valid target (or dropped on its own slot): snap the dragged window
     // back into the leaf it came from.
     if (!sourceLeaf->windows().contains(window)) {
+        clipBeforeManage(window);
         sourceLeaf->manage(window);
     }
     reflow();
@@ -1384,6 +1256,18 @@ bool EmergeLayoutEngine::insertWindow(Window *window, Window *target, DropZone z
         return false;
     }
 
+    const auto clipBeforeManage = [this](Window *window) {
+        if (!window) {
+            return;
+        }
+        pinWindowOutput(window);
+        if (window->isFullScreen()) {
+            window->setClipRect(std::nullopt);
+        } else {
+            window->setClipRect(outputClipRect());
+        }
+    };
+
     // The recorded indices are usually authoritative, but fall back to a search
     // in case an unrelated reflow moved the source tile mid-drag. Locating the
     // tile is what makes the insertion possible.
@@ -1416,6 +1300,7 @@ bool EmergeLayoutEngine::insertWindow(Window *window, Window *target, DropZone z
         m_moveSourceColumn = -1;
         m_moveSourceTile = -1;
         if (!sourceLeaf->windows().contains(window)) {
+            clipBeforeManage(window);
             sourceLeaf->manage(window);
         }
         reflow();
@@ -1440,12 +1325,15 @@ bool EmergeLayoutEngine::insertWindow(Window *window, Window *target, DropZone z
             // put, so a detached dragged window is re-adopted rather than left
             // homeless.
             targetLeaf->unmanage(target);
+            clipBeforeManage(window);
             targetLeaf->manage(window);
+            clipBeforeManage(target);
             sourceLeaf->manage(target);
             m_activeColumnIdx = targetCol;
             m_viewAnchor = columnStripPos(m_activeColumnIdx) - oldViewOffset;
             m_returnTo = {};
         } else if (!sourceLeaf->windows().contains(window)) {
+            clipBeforeManage(window);
             sourceLeaf->manage(window);
         }
         reflow();
@@ -1479,6 +1367,7 @@ bool EmergeLayoutEngine::insertWindow(Window *window, Window *target, DropZone z
         m_moveSourceTile = -1;
 
         if (!sourceLeaf->windows().contains(window)) {
+            clipBeforeManage(window);
             sourceLeaf->manage(window);
         }
         const qreal offset = clampViewOffset(scrollerOffsetFor(insertCol, prevActive, oldViewOffset));
@@ -1516,6 +1405,7 @@ bool EmergeLayoutEngine::insertWindow(Window *window, Window *target, DropZone z
     // movement, so the leaf we just moved is usually empty. Re-adopt the window
     // so it snaps into its new slot instead of staying floating.
     if (!sourceLeaf->windows().contains(window)) {
+        clipBeforeManage(window);
         sourceLeaf->manage(window);
     }
 
@@ -2046,21 +1936,6 @@ void EmergeLayoutEngine::switchPresetColumnWidth()
     reflow();
 }
 
-void EmergeLayoutEngine::centerColumn()
-{
-    if (m_activeColumnIdx < 0 || m_activeColumnIdx >= m_columns.size()) {
-        return;
-    }
-    // Scroll the whole strip so the active column sits in the middle. The
-    // clamp keeps the scroll mode's limits, so edge modes still pin the first
-    // and last columns to the viewport edge.
-    m_viewAnchor = columnStripPos(m_activeColumnIdx) - clampViewOffset(centeredOffsetFor(m_activeColumnIdx));
-    // An explicit view change drops any pending return target, like
-    // setActiveColumn().
-    m_returnTo = {};
-    reflow();
-}
-
 void EmergeLayoutEngine::adjustColumnRatio(qreal delta)
 {
     if (m_activeColumnIdx < 0 || m_activeColumnIdx >= m_columns.size() || qFuzzyIsNull(delta)) {
@@ -2273,18 +2148,16 @@ void EmergeLayoutEngine::reflow()
         m_viewAnchor = columnStripPos(m_activeColumnIdx) - view;
     }
 
-    // Resolve every column's main-axis placement once, so the off-view columns
-    // are known before anything moves and the peek band can be sized first.
+    // Resolve every column's main-axis placement once. All columns stay on the
+    // continuous strip at their true size; the scene clips them to the output.
     struct PlacedColumn
     {
         int index;
         qreal mainPos;
         qreal extent;
         bool offView;
-        bool peek = false;
     };
     QList<PlacedColumn> placed;
-    QList<int> offViewColumns;
     qreal cursor = -view;
     for (int ci = 0; ci < m_columns.size(); ++ci) {
         const EmergeColumn &col = m_columns.at(ci);
@@ -2294,22 +2167,24 @@ void EmergeLayoutEngine::reflow()
         }
         const bool offView = (cursor + extent <= 0.0) || (cursor >= 1.0);
         placed.append({ci, cursor, extent, offView});
-        if (offView) {
-            offViewColumns.append(int(placed.size()) - 1);
-        }
         cursor += extent;
     }
 
     // While a locked full-width column is off-view, a lone visible normal
     // column expands to the tiled width. Its stored width is untouched, so a
-    // second normal column immediately restores the normal split.
+    // second normal column immediately restores the normal split. A visible
+    // (including straddling) full-width column suppresses the fill, otherwise
+    // the expanded normal column would overlap it.
     bool hasHiddenFullWidth = false;
+    bool hasVisibleFullWidth = false;
     int visibleNormalCount = 0;
     int loneVisibleNormal = -1;
     for (const PlacedColumn &pc : placed) {
         if (m_columns.at(pc.index).width.fullWidth) {
             if (pc.offView) {
                 hasHiddenFullWidth = true;
+            } else {
+                hasVisibleFullWidth = true;
             }
             continue;
         }
@@ -2318,139 +2193,26 @@ void EmergeLayoutEngine::reflow()
             loneVisibleNormal = pc.index;
         }
     }
-    const bool fillLoneNormal = hasHiddenFullWidth && visibleNormalCount == 1;
+    const bool fillLoneNormal = hasHiddenFullWidth && !hasVisibleFullWidth && visibleNormalCount == 1;
 
-    // A locked full-width column never enters the tiled area as a sliver, so the
-    // bottom peek band excludes it (side peek in the outer gap is still fine).
-    QList<int> peekCandidates;
-    for (int i : std::as_const(offViewColumns)) {
-        if (!m_columns.at(placed.at(i).index).width.fullWidth) {
-            peekCandidates.append(i);
-        }
-    }
+    const RectF outputClip = outputClipRect();
+    constexpr qreal edgeEpsilon = 1e-6;
 
-    // The bottom peek band only exists when it can be seen: enabled, sideways
-    // parking off (it takes precedence), at least one non-full-width column
-    // fully off-view, and no monitor underneath to bleed onto.
-    qreal peekFrac = 0.0;
-    const qreal crossPx = outputCrossPx();
-    if (!m_parkSideways && m_peekEnabled && !peekCandidates.isEmpty() && m_peekHeightPx > 0 && crossPx > 0.0
-        && !outputHasMonitorBelow()) {
-        peekFrac = qBound(qreal(0.0), m_peekHeightPx / crossPx, qreal(0.4));
-    }
+    struct LeafPlacement
+    {
+        CustomTile *leaf;
+        qreal renderPos;
+        qreal crossPos;
+        qreal renderExtent;
+        qreal crossExtent;
+        Qt::Edges edges;
+        bool visible;
+    };
+    QList<LeafPlacement> placements;
 
-    // Only the nearest MaxPeekedColumns off-view columns peek; the rest stay
-    // parked. Slots are then divided evenly rather than by column width, so a
-    // wide column and a narrow one peek at the same size.
-    int peeked = 0;
-    if (peekFrac > 0.0) {
-        const auto distanceFromViewport = [&placed](int i) {
-            const PlacedColumn &pc = placed.at(i);
-            return (pc.mainPos + pc.extent <= 0.0) ? -(pc.mainPos + pc.extent) : (pc.mainPos - 1.0);
-        };
-        if (peekCandidates.size() > MaxPeekedColumns) {
-            std::sort(peekCandidates.begin(), peekCandidates.end(), [&distanceFromViewport](int a, int b) {
-                return distanceFromViewport(a) < distanceFromViewport(b);
-            });
-            peekCandidates = peekCandidates.mid(0, MaxPeekedColumns);
-        }
-        for (int i : std::as_const(peekCandidates)) {
-            placed[i].peek = true;
-        }
-        peeked = int(peekCandidates.size());
-    }
-    const qreal crossScale = 1.0 - peekFrac;
-
-    // Side parking: fully off-view columns line up just beyond the viewport
-    // edge, nearest to the viewport first. A column whose swept parking region
-    // touches another output is left out of the map and falls back to the
-    // below-union park.
-    QHash<int, qreal> sideParkPositions;
-    if (m_parkSideways) {
-        const qreal mainPx = outputMainPx();
-        if (mainPx > 0.0) {
-            QList<int> leftOff;
-            QList<int> rightOff;
-            for (int i = 0; i < placed.size(); ++i) {
-                const PlacedColumn &pc = placed.at(i);
-                if (!pc.offView || pc.peek) {
-                    continue;
-                }
-                if (pc.mainPos + pc.extent <= 0.0) {
-                    leftOff.append(i);
-                } else {
-                    rightOff.append(i);
-                }
-            }
-
-            const qreal sideMargin = ParkMargin / mainPx;
-            const qreal gap = mainGapRel();
-            const qreal gapPx = m_root ? m_root->gapBetween() : 0.0;
-            const QMarginsF margins = m_root ? m_root->gapMargins() : QMarginsF();
-            const bool horizontal = effectiveAxis() == Qt::Horizontal;
-            const Qt::Edge leadingEdge = horizontal ? Qt::LeftEdge : Qt::TopEdge;
-            const Qt::Edge trailingEdge = horizontal ? Qt::RightEdge : Qt::BottomEdge;
-            // Side peek must leave the full GapBetween between the parked window
-            // and the tiled one: windowGeometry() subtracts half the gap from the
-            // peek's visible edge, so the cursor is pulled in by the other half.
-            // The visible sliver is therefore outerGap - GapBetween; a gap
-            // smaller than GapBetween yields a negative peek (fully hidden).
-            qreal leadingPeek = 0.0;
-            qreal trailingPeek = 0.0;
-            if (m_sidePeek) {
-                const qreal leadingGap = horizontal ? margins.left() : margins.top();
-                const qreal trailingGap = horizontal ? margins.right() : margins.bottom();
-                leadingPeek = (leadingGap - gapPx / 2.0) / mainPx;
-                trailingPeek = (trailingGap - gapPx / 2.0) / mainPx;
-            }
-
-            qreal leftCursor = m_sidePeek ? leadingPeek : -sideMargin;
-            for (int i = int(leftOff.size()) - 1; i >= 0; --i) {
-                const PlacedColumn &pc = placed.at(leftOff.at(i));
-                const qreal parkMainPos = leftCursor - pc.extent;
-                if (sideParkIsClear(leadingEdge, parkMainPos, pc.extent)) {
-                    sideParkPositions.insert(pc.index, parkMainPos);
-                }
-                leftCursor = parkMainPos - gap;
-            }
-
-            qreal rightCursor = m_sidePeek ? 1.0 - trailingPeek : 1.0 + sideMargin;
-            for (int at : std::as_const(rightOff)) {
-                const PlacedColumn &pc = placed.at(at);
-                const qreal parkMainPos = rightCursor;
-                if (sideParkIsClear(trailingEdge, parkMainPos, pc.extent)) {
-                    sideParkPositions.insert(pc.index, parkMainPos);
-                }
-                rightCursor = parkMainPos + pc.extent + gap;
-            }
-        }
-    }
-
-    // Where parked tiles land, computed once per pass.
-    const int unionBottom = unionBottomPx();
-    qreal peekCursor = 0.0;
-
-    for (const PlacedColumn &pc : placed) {
+    for (int pi = 0; pi < placed.size(); ++pi) {
+        const PlacedColumn &pc = placed.at(pi);
         EmergeColumn &col = m_columns[pc.index];
-
-        if (pc.offView) {
-            if (pc.peek && peeked > 0) {
-                // Peeked columns share the band evenly, in strip order, so a
-                // column on the left stays left and one on the right stays
-                // right; windowGeometry's half-gaps separate the slots.
-                const qreal slot = 1.0 / qreal(peeked);
-                peekColumn(pc.index, peekCursor, slot, peekFrac, unionBottom);
-                peekCursor += slot;
-            } else if (const auto parkIt = sideParkPositions.constFind(pc.index);
-                       parkIt != sideParkPositions.cend()) {
-                parkColumnSideways(pc.index, parkIt.value(), pc.extent, crossScale);
-            } else {
-                for (const EmergeTile &tile : col.tiles) {
-                    parkTile(tile.leaf, pc.extent, 1.0, unionBottom);
-                }
-            }
-            continue;
-        }
 
         // A lone visible normal column while a locked column is hidden fills
         // the tiled width; its stored width and placement stay unchanged.
@@ -2458,30 +2220,92 @@ void EmergeLayoutEngine::reflow()
         const qreal renderPos = fillThisColumn ? 0.0 : pc.mainPos;
         const qreal renderExtent = fillThisColumn ? 1.0 : pc.extent;
 
+        Qt::Edges mainEdges;
+        const bool leadingColumn = pi == 0;
+        const bool trailingColumn = pi == placed.size() - 1;
+        if (m_axis == Qt::Horizontal) {
+            if (leadingColumn) {
+                mainEdges |= Qt::LeftEdge;
+            }
+            if (trailingColumn) {
+                mainEdges |= Qt::RightEdge;
+            }
+        } else {
+            if (leadingColumn) {
+                mainEdges |= Qt::TopEdge;
+            }
+            if (trailingColumn) {
+                mainEdges |= Qt::BottomEdge;
+            }
+        }
+
+        const auto queueLeaf = [&](CustomTile *leaf, qreal crossPos, qreal crossExtent, bool visible) {
+            if (!leaf) {
+                return;
+            }
+            Qt::Edges edges = mainEdges;
+            const Qt::Edge crossStart = m_axis == Qt::Horizontal ? Qt::TopEdge : Qt::LeftEdge;
+            const Qt::Edge crossEnd = m_axis == Qt::Horizontal ? Qt::BottomEdge : Qt::RightEdge;
+            if (crossPos <= edgeEpsilon) {
+                edges |= crossStart;
+            }
+            if (crossPos + crossExtent >= 1.0 - edgeEpsilon) {
+                edges |= crossEnd;
+            }
+            placements.append({leaf, renderPos, crossPos, renderExtent, crossExtent, edges, visible});
+        };
+
         if (col.display == EmergeColumnDisplay::Tabbed) {
-            // Only the active tile occupies the column; the rest are parked so
-            // they render nowhere.
             const int active = qBound(0, col.activeTileIdx, int(col.tiles.size()) - 1);
             for (int ti = 0; ti < col.tiles.size(); ++ti) {
-                CustomTile *leaf = col.tiles.at(ti).leaf;
-                if (!leaf) {
-                    continue;
-                }
-                if (ti == active) {
-                    setTileRect(leaf, renderPos, 0.0, renderExtent, crossScale, unionBottom);
-                } else {
-                    parkTile(leaf, pc.extent, crossScale, unionBottom);
-                }
+                // Inactive tabs share the column rect but are clipped away.
+                queueLeaf(col.tiles.at(ti).leaf, 0.0, 1.0, ti == active);
             }
         } else {
             QList<qreal> heights;
             resolveCrossExtents(col, heights);
             qreal cross = 0.0;
             for (int ti = 0; ti < col.tiles.size(); ++ti) {
-                CustomTile *leaf = col.tiles.at(ti).leaf;
-                const qreal height = heights.value(ti, 1.0) * crossScale;
-                setTileRect(leaf, renderPos, cross, renderExtent, height, unionBottom);
+                const qreal height = heights.value(ti, 1.0);
+                queueLeaf(col.tiles.at(ti).leaf, cross, height, true);
                 cross += height;
+            }
+        }
+    }
+
+    // Set every window's clip before any geometry move below, so a window
+    // never moves unclipped or wholly unclipped during a spawn/scroll.
+    for (const LeafPlacement &placement : placements) {
+        for (Window *window : placement.leaf->windows()) {
+            if (window->isFullScreen()) {
+                window->setClipRect(std::nullopt);
+            } else if (placement.visible) {
+                window->setClipRect(outputClip);
+            } else {
+                window->setClipRect(RectF());
+            }
+        }
+    }
+
+    for (const LeafPlacement &placement : placements) {
+        CustomTile *leaf = placement.leaf;
+        const Qt::Edges oldEdges = leaf->outerEdges();
+        leaf->setOuterEdges(placement.edges);
+
+        bool hasFullScreenWindow = false;
+        for (Window *window : leaf->windows()) {
+            if (window->isFullScreen()) {
+                hasFullScreenWindow = true;
+            }
+        }
+        if (!hasFullScreenWindow) {
+            const RectF oldGeometry = leaf->relativeGeometry();
+            setTileRect(leaf, placement.renderPos, placement.crossPos, placement.renderExtent, placement.crossExtent);
+            if (oldEdges != placement.edges && leaf->relativeGeometry() == oldGeometry) {
+                const RectF windowGeometry = leaf->windowGeometry();
+                for (Window *window : leaf->windows()) {
+                    window->moveResize(windowGeometry);
+                }
             }
         }
     }
@@ -2605,6 +2429,60 @@ void EmergeLayoutEngine::refreshWindowWidthRule(Window *window)
     reflow();
 }
 
+void EmergeLayoutEngine::refreshWindowClip(Window *window)
+{
+    if (!m_root || !window) {
+        return;
+    }
+    const int column = columnOfWindow(window);
+    if (column < 0) {
+        return;
+    }
+    if (window->isFullScreen()) {
+        window->setClipRect(std::nullopt);
+        return;
+    }
+    const int tile = tileIndexOfWindow(window);
+    const EmergeColumn &col = m_columns.at(column);
+    bool visible = true;
+    if (col.display == EmergeColumnDisplay::Tabbed) {
+        const int active = qBound(0, col.activeTileIdx, int(col.tiles.size()) - 1);
+        visible = (tile == active);
+    }
+    if (visible) {
+        window->setClipRect(outputClipRect());
+    } else {
+        window->setClipRect(RectF());
+    }
+}
+
+bool EmergeLayoutEngine::allowsHoverFocus(const Window *window) const
+{
+    if (!m_hoverFocusFullyVisible || !window) {
+        return true;
+    }
+    if (columnOfWindow(const_cast<Window *>(window)) < 0) {
+        return true;
+    }
+    if (window->isFullScreen()) {
+        return true;
+    }
+    const std::optional<RectF> clip = window->clipRect();
+    if (clip && clip->isEmpty()) {
+        return false;
+    }
+    const RectF area = layoutAreaRect();
+    if (area.isEmpty()) {
+        return false;
+    }
+    const RectF geom = window->frameGeometry();
+    constexpr qreal tolerance = 1.0;
+    return geom.left() >= area.left() - tolerance
+        && geom.top() >= area.top() - tolerance
+        && geom.right() <= area.right() + tolerance
+        && geom.bottom() <= area.bottom() + tolerance;
+}
+
 void EmergeLayoutEngine::setEmergeAxis(int axis)
 {
     m_axisSetting = qBound(0, axis, 2);
@@ -2691,41 +2569,12 @@ void EmergeLayoutEngine::setEmergeTabbedByDefault(bool enabled)
     reflow();
 }
 
-void EmergeLayoutEngine::setEmergePeek(bool enabled)
+void EmergeLayoutEngine::setEmergeHoverFocusFullyVisible(bool enabled)
 {
-    if (m_peekEnabled == enabled) {
+    if (m_hoverFocusFullyVisible == enabled) {
         return;
     }
-    m_peekEnabled = enabled;
-    reflow();
-}
-
-void EmergeLayoutEngine::setEmergePeekHeightPx(int heightPx)
-{
-    const int clamped = qBound(0, heightPx, 1000);
-    if (m_peekHeightPx == clamped) {
-        return;
-    }
-    m_peekHeightPx = clamped;
-    reflow();
-}
-
-void EmergeLayoutEngine::setEmergeParkSideways(bool enabled)
-{
-    if (m_parkSideways == enabled) {
-        return;
-    }
-    m_parkSideways = enabled;
-    reflow();
-}
-
-void EmergeLayoutEngine::setEmergeSidePeek(bool enabled)
-{
-    if (m_sidePeek == enabled) {
-        return;
-    }
-    m_sidePeek = enabled;
-    reflow();
+    m_hoverFocusFullyVisible = enabled;
 }
 
 } // namespace KWin

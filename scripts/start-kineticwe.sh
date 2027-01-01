@@ -169,6 +169,10 @@ export QT_QPA_PLATFORMTHEME=qt6ct
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KineticWE
 export XDG_SESSION_DESKTOP=KineticWE
+# Software cursor, no overlays/direct scanout: avoid hardware cursor flicker.
+export KWIN_FORCE_SW_CURSOR=1
+export KWIN_USE_OVERLAYS=0
+export KWIN_DRM_NO_DIRECT_SCANOUT=1
 # 2.0 drops the Plasma identity: NO KDE_SESSION_VERSION / KDE_FULL_SESSION /
 # XDG_MENU_PREFIX=plasma-. This is intentional so we stop advertising a Plasma
 # session. KDE apps fall back gracefully without them; revisit in Phase 5's
@@ -416,8 +420,9 @@ systemctl --user start kineticwe-session.target 2>/dev/null || true
 systemctl --user start pipewire.socket pipewire.service wireplumber.service \
     pipewire-pulse.socket pipewire-pulse.service 2>/dev/null || true
 
-# 6c. Portals: start the freedesktop frontend so the KineticWE backend is
-#     selected and D-Bus-activated under our identity. The frontend matches
+# 6c. Portals: restart the freedesktop frontend so it picks up the current
+#     session env and the KineticWE backend is selected and D-Bus-activated
+#     under our identity. The frontend matches
 #     XDG_CURRENT_DESKTOP=KineticWE against kineticwe-portals.conf
 #     ([preferred] default=kwe), which resolves to the xdg-desktop-portal-kwe
 #     backend (org.freedesktop.impl.portal.desktop.kwe) — never the KDE one.
@@ -428,7 +433,7 @@ systemctl --user start pipewire.socket pipewire.service wireplumber.service \
 #     15s before noctalia-kwe is ever launched. Nothing in the session needs
 #     the portal before the shell is up, and D-Bus activation starts it on
 #     demand anyway, so start the job and move on.
-systemctl --user start --no-block xdg-desktop-portal.service 2>/dev/null || true
+systemctl --user restart --no-block xdg-desktop-portal.service 2>/dev/null || true
 
 # Power management is initialized inside noctalia-kwe. No PowerDevil or
 # upowerd process is started by the session launcher.

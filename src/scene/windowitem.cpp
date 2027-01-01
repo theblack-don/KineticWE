@@ -28,8 +28,8 @@ namespace KWin
 
 WindowItem::WindowItem(Window *window, Item *parent)
     : Item(parent)
-    , m_window(window)
     , m_windowContainer(std::make_unique<Item>(this))
+    , m_window(window)
 {
     connect(window, &Window::decorationChanged, this, &WindowItem::updateDecorationItem);
     updateDecorationItem();
@@ -39,6 +39,9 @@ WindowItem::WindowItem(Window *window, Item *parent)
 
     connect(window, &Window::frameGeometryChanged, this, &WindowItem::updateGeometry);
     updateGeometry();
+
+    connect(window, &Window::clipRectChanged, this, &WindowItem::updateClipRect);
+    updateClipRect();
 
     if (!window->readyForPainting()) {
         connect(window, &Window::readyForPaintingChanged, this, &WindowItem::updateVisibility);
@@ -210,6 +213,11 @@ void WindowItem::updateGeometry()
     setPosition(m_window->pos());
     m_windowContainer->setSize(m_window->frameGeometry().size());
     updateTilingBorderItem();
+}
+
+void WindowItem::updateClipRect()
+{
+    setClipRect(m_window->clipRect());
 }
 
 void WindowItem::addSurfaceItemDamageConnects(Item *item)

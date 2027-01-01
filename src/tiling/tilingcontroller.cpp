@@ -237,10 +237,6 @@ TilingController::TilingController(Workspace *workspace)
         // The active output's strip is what the D-Bus bridge reports, so a
         // focus move between monitors republishes its viewport.
         connect(m_workspace, &Workspace::activeOutputChanged, this, &TilingController::publishEmergeViewport);
-        // Parked and straddling Emerge positions depend on where every output
-        // sits, so recompute them once per output reconfiguration. Removed
-        // outputs' tile managers are gone by the time this is emitted.
-        connect(m_workspace, &Workspace::outputsChanged, this, &TilingController::reflowEmergeEngines);
     }
 
     // Hold long-lived KSharedConfig handles for the two config files we
@@ -412,10 +408,6 @@ void TilingController::reconfigure()
     m_emergePresetWindowHeights = parseProportionList(tilingGroup.readEntry(
         "EmergePresetWindowHeights",
         QStringList{QStringLiteral("0.333"), QStringLiteral("0.5"), QStringLiteral("0.667"), QStringLiteral("0.75"), QStringLiteral("1")}));
-    m_emergePeek = tilingGroup.readEntry("EmergePeek", false);
-    m_emergePeekHeight = std::clamp(tilingGroup.readEntry("EmergePeekHeight", 48), 0, 1000);
-    m_emergeParkSideways = tilingGroup.readEntry("EmergeParkSideways", true);
-    m_emergeSidePeek = tilingGroup.readEntry("EmergeSidePeek", true);
     m_emergeAppWidths = parseEmergeAppWidths(tilingGroup.readEntry("EmergeAppWidths", QStringList()));
     m_emergeColumnPolicy = std::clamp(readEnumSetting(tilingGroup, QStringLiteral("EmergeColumnPolicy"),
                                                       {QStringLiteral("Emerge"), QStringLiteral("Kweri")}, 1), 0, 1);
@@ -427,6 +419,7 @@ void TilingController::reconfigure()
     m_emergeCenterGridWhenFits = tilingGroup.readEntry("EmergeCenterGridWhenFits", false);
     m_emergeAlwaysCenterSingleColumn = tilingGroup.readEntry("EmergeAlwaysCenterSingleColumn", false);
     m_emergeTabbedByDefault = tilingGroup.readEntry("EmergeTabbedByDefault", false);
+    m_emergeHoverFocusFullyVisible = tilingGroup.readEntry("EmergeHoverFocusFullyVisible", false);
     applyEmergeSettingsToEngines();
 
     const QString borderModeString = tilingGroup.readEntry("TilingBorderMode", QStringLiteral("None"));
@@ -622,24 +615,6 @@ void TilingController::applyEmergeSettingsToEngines()
     }
 }
 
-void TilingController::reflowEmergeEngines()
-{
-    if (!m_workspace) {
-        return;
-    }
-    for (LogicalOutput *output : m_workspace->outputs()) {
-        TileManager *manager = m_workspace->tileManager(output);
-        if (!manager) {
-            continue;
-        }
-        for (VirtualDesktop *desktop : VirtualDesktopManager::self()->desktops()) {
-            if (auto *sc = qobject_cast<EmergeLayoutEngine *>(manager->layoutEngine(desktop))) {
-                sc->reflow();
-            }
-        }
-    }
-}
-
 void TilingController::configureEmergeEngine(EmergeLayoutEngine *engine)
 {
     if (!engine) {
@@ -648,10 +623,6 @@ void TilingController::configureEmergeEngine(EmergeLayoutEngine *engine)
     engine->setEmergePresetColumnWidths(m_emergePresetColumnWidths);
     engine->setEmergePresetWindowHeights(m_emergePresetWindowHeights);
     engine->setEmergeAxis(m_emergeAxis);
-    engine->setEmergePeek(m_emergePeek);
-    engine->setEmergePeekHeightPx(m_emergePeekHeight);
-    engine->setEmergeParkSideways(m_emergeParkSideways);
-    engine->setEmergeSidePeek(m_emergeSidePeek);
     // The default width comes before the policy: a policy switch re-defaults
     // untouched columns at whatever default is current.
     engine->setEmergeDefaultColumnWidth(m_emergeDefaultColumnWidth);
@@ -661,6 +632,7 @@ void TilingController::configureEmergeEngine(EmergeLayoutEngine *engine)
     engine->setEmergeCenterGridWhenFits(m_emergeCenterGridWhenFits);
     engine->setEmergeAlwaysCenterSingleColumn(m_emergeAlwaysCenterSingleColumn);
     engine->setEmergeTabbedByDefault(m_emergeTabbedByDefault);
+    engine->setEmergeHoverFocusFullyVisible(m_emergeHoverFocusFullyVisible);
     // Rules last: the policy and default width above decide what a column
     // falls back to when its rule is removed.
     engine->setEmergeWindowWidthRules(m_emergeAppWidths);
@@ -778,7 +750,6 @@ void TilingController::applyFloatOnly(LogicalOutput *output, VirtualDesktop *des
         window->tilingState().mode = TilingState::Mode::Floating;
         window->tilingState().userToggledFloat = false;
         m_preTileGeometry.remove(window);
-        m_detachOutputs.remove(window);
         m_activeMoves.remove(window);
         m_activeResizes.remove(window);
         remembered.append(window);
@@ -849,7 +820,6 @@ void TilingController::floatAllWindows()
             }
         }
     }
-    m_detachOutputs.clear();
     updateBorders();
 }
 
@@ -1384,14 +1354,6 @@ void TilingController::onWindowAdded(Window *window)
     // connection is naturally single-shot per window.
     connect(window, &Window::maximizedChanged, this,
             [this, window]() { onWindowMaximizedChanged(window); });
-    // Maximize detaches the window from its tile before maximizedChanged runs,
-    // so remember the tiled output while the window is still attached.
-    connect(window, &Window::maximizedAboutToChange, this,
-            [this, window](MaximizeMode mode) {
-                if (mode != MaximizeRestore) {
-                    rememberDetachedOutput(window);
-                }
-            });
 
     // Fullscreen, unlike maximize, keeps the window attached to its tile
     // (core KWin does not call exitQuickTileMode() on the fullscreen path,
@@ -1488,6 +1450,31 @@ void TilingController::onWindowAdded(Window *window)
         VirtualDesktop *desktop = window->desktops().isEmpty()
             ? VirtualDesktopManager::self()->currentDesktop(output)
             : window->desktops().constFirst();
+
+        // A new tiled window joins the focused tile engine's output/desktop
+        // so Emerge inserts it beside the active column on the same strip.
+        // Explicit desktop assignments and monitor rules still win.
+        if (Window *activeWindow = m_workspace->activeWindow()) {
+            LogicalOutput *engineOutput = nullptr;
+            VirtualDesktop *engineDesktop = nullptr;
+            if (activeWindow->isOnCurrentDesktop()
+                && layoutEngineForWindow(activeWindow, &engineOutput, &engineDesktop)
+                && engineOutput && engineDesktop) {
+                const bool desktopCompatible = std::all_of(window->desktops().cbegin(),
+                                                           window->desktops().cend(),
+                                                           [engineDesktop](VirtualDesktop *assignedDesktop) {
+                                                               return assignedDesktop == engineDesktop;
+                                                           });
+                const bool outputRuleCompatible = window->rules()->checkOutput(engineOutput, true) == engineOutput;
+                if (desktopCompatible && outputRuleCompatible) {
+                    output = engineOutput;
+                    desktop = engineDesktop;
+                    window->setOutput(output);
+                    window->setMoveResizeOutput(output);
+                }
+            }
+        }
+
         addWindowToLayout(window, output, desktop);
     }
 
@@ -1500,7 +1487,6 @@ void TilingController::onWindowRemoved(Window *window)
         return;
     }
     m_preTileGeometry.remove(window);
-    m_detachOutputs.remove(window);
     removeWindowFromLayouts(window);
     // Drop the window from the float-only bookkeeping so a re-enable cannot
     // try to re-tile a destroyed window.
@@ -1520,7 +1506,6 @@ void TilingController::onWindowMinimizedChanged(Window *window)
         // Detach the window from its tile(s) so the layout reflows and
         // fills the gap. tilingState().mode is deliberately left as
         // Tiled so the window re-joins the layout when unminimized.
-        rememberDetachedOutput(window);
         if (layoutEngineForWindow(window)) {
             removeWindowFromLayouts(window);
         }
@@ -1533,10 +1518,7 @@ void TilingController::onWindowMinimizedChanged(Window *window)
     // leaf is created, the window snaps to its tile geometry, and the
     // engine reflows.
     if (shouldTile(window) && !layoutEngineForWindow(window)) {
-        LogicalOutput *output = takeDetachedOutput(window);
-        if (!output) {
-            output = window->output() ? window->output() : m_workspace->activeOutput();
-        }
+        LogicalOutput *output = window->output() ? window->output() : m_workspace->activeOutput();
         VirtualDesktop *desktop = window->desktops().isEmpty()
             ? VirtualDesktopManager::self()->currentDesktop(output)
             : window->desktops().constFirst();
@@ -1559,7 +1541,6 @@ void TilingController::onWindowMaximizedChanged(Window *window)
         // pruneEmptyLeaves() call inside removeWindowFromLayouts destroys
         // the orphaned empty leaf and reflows. tilingState().mode is
         // deliberately left as Tiled so the window re-joins on unmaximize.
-        rememberDetachedOutput(window);
         removeWindowFromLayouts(window);
         updateBorders();
         return;
@@ -1570,10 +1551,7 @@ void TilingController::onWindowMaximizedChanged(Window *window)
     // leaf is created, the window snaps to its tile geometry, and the
     // engine reflows.
     if (shouldTile(window) && !layoutEngineForWindow(window)) {
-        LogicalOutput *output = takeDetachedOutput(window);
-        if (!output) {
-            output = window->output() ? window->output() : m_workspace->activeOutput();
-        }
+        LogicalOutput *output = window->output() ? window->output() : m_workspace->activeOutput();
         VirtualDesktop *desktop = window->desktops().isEmpty()
             ? VirtualDesktopManager::self()->currentDesktop(output)
             : window->desktops().constFirst();
@@ -1594,33 +1572,10 @@ void TilingController::onWindowFullScreenChanged(Window *window)
     // restores them on exit. It also re-evaluates every other window, since
     // a fullscreen window may cover neighbors whose borders would otherwise
     // leak onto adjacent outputs.
+    if (auto *engine = qobject_cast<EmergeLayoutEngine *>(layoutEngineForWindow(window))) {
+        engine->refreshWindowClip(window);
+    }
     updateBorders();
-}
-
-void TilingController::rememberDetachedOutput(Window *window)
-{
-    if (!m_workspace || !window) {
-        return;
-    }
-    LogicalOutput *output = window->tiledOutput();
-    if (!output && !layoutEngineForWindow(window, &output)) {
-        return;
-    }
-    if (output && m_workspace->outputs().contains(output)) {
-        m_detachOutputs.insert(window, output);
-    }
-}
-
-LogicalOutput *TilingController::takeDetachedOutput(Window *window)
-{
-    if (!m_workspace || !window) {
-        return nullptr;
-    }
-    const QPointer<LogicalOutput> output = m_detachOutputs.take(window);
-    if (output && m_workspace->outputs().contains(output.data())) {
-        return output.data();
-    }
-    return nullptr;
 }
 
 void TilingController::addWindowToLayout(Window *window, LogicalOutput *output, VirtualDesktop *desktop)
@@ -1720,7 +1675,6 @@ void TilingController::onWindowClassChanged(Window *window)
     // window-rule float overrides the tiling default.
     if (window->supportsWindowRules() && window->rules()->checkFloating(false, true)) {
         removeWindowFromLayouts(window);
-        m_detachOutputs.remove(window);
         window->tilingState().mode = TilingState::Mode::Floating;
         auto it = m_preTileGeometry.find(window);
         if (it != m_preTileGeometry.end()) {
@@ -1748,7 +1702,6 @@ void TilingController::onWindowClassChanged(Window *window)
     }
 
     removeWindowFromLayouts(window);
-    m_detachOutputs.remove(window);
     window->tilingState().mode = TilingState::Mode::Floating;
 
     // Undo any maximized state and pin the documented-transparent surface to
@@ -1823,9 +1776,6 @@ void TilingController::migrateWindow(Window *window, LogicalOutput *newOutput, V
     VirtualDesktop *oldDesktop = nullptr;
     LayoutEngine *oldEngine = layoutEngineForWindow(window, &oldOutput, &oldDesktop);
 
-    // An intentional move supersedes any remembered detach output.
-    m_detachOutputs.remove(window);
-
     // Nothing to do if the window is already in the engine for the destination
     // (output, desktop) pair. Avoids accidental reflows on no-op changes.
     if (oldEngine && oldOutput == newOutput && oldDesktop == newDesktop) {
@@ -1871,6 +1821,16 @@ LayoutEngine *TilingController::activeLayoutEngine() const
 EmergeLayoutEngine *TilingController::activeEmergeLayoutEngine() const
 {
     return qobject_cast<EmergeLayoutEngine *>(activeLayoutEngine());
+}
+
+bool TilingController::allowsHoverFocus(Window *window) const
+{
+    if (LayoutEngine *engine = layoutEngineForWindow(window)) {
+        if (auto *emerge = qobject_cast<EmergeLayoutEngine *>(engine)) {
+            return emerge->allowsHoverFocus(window);
+        }
+    }
+    return true;
 }
 
 void TilingController::publishEmergeViewport()
@@ -2058,7 +2018,6 @@ void TilingController::toggleFloating()
     if (state.mode == TilingState::Mode::Tiled) {
         state.mode = TilingState::Mode::Floating;
         state.userToggledFloat = true;
-        m_detachOutputs.remove(window);
         removeWindowFromLayouts(window);
         // Float at a default size centered under the cursor, respecting min/max.
         constexpr qreal defaultWidth = 800.0;
@@ -2232,7 +2191,6 @@ void TilingController::onWindowMoveFinished(Window *window)
             // onWindowDesktopsChanged()/migrateWindow() would have done if the
             // move had not been in progress.
             context.engine->cancelMoveWindow(window);
-            m_detachOutputs.remove(window);
 
             // Resolve the drop target on the destination BEFORE adopting the
             // window: while it is detached it is not part of the destination
@@ -2280,7 +2238,6 @@ void TilingController::onWindowMoveFinished(Window *window)
     // detach left behind before re-adding, otherwise addWindowToLayout() would
     // create a second leaf and the stale one would linger as a ghost tile.
     removeWindowFromLayouts(window);
-    m_detachOutputs.remove(window);
     LogicalOutput *output = window->output() ? window->output() : m_workspace->activeOutput();
     VirtualDesktop *desktop = window->desktops().isEmpty()
         ? VirtualDesktopManager::self()->currentDesktop(output)
@@ -2750,9 +2707,6 @@ void TilingController::moveWindowToOutput(TilingDirection direction)
     if (!desktop) {
         return;
     }
-
-    // An intentional output move supersedes any remembered detach output.
-    m_detachOutputs.remove(window);
 
     // Capture the source engine while the window is still attached. Because a
     // tiled window reports requestedQuickTileMode() == Custom, sendToOutput()

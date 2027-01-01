@@ -649,7 +649,11 @@ std::pair<QList<Compositor::LayerData>, bool> Compositor::setupLayers(SceneView 
         const bool isCursor = qobject_cast<CursorItem *>(item) != nullptr;
         const bool isScene = item == kwinApp()->scene()->containerItem();
         if (isScene) {
+            OutputLayer *previousLayer = sceneView->layer();
             sceneView->setLayer(layer);
+            if (previousLayer != layer) {
+                sceneView->addDeviceRepaint(sceneView->deviceRect());
+            }
             underlay = false;
             layers.push_back(LayerData{
                 .view = sceneView,
@@ -707,6 +711,7 @@ std::pair<QList<Compositor::LayerData>, bool> Compositor::setupLayers(SceneView 
             } else {
                 view = std::make_unique<ItemView>(sceneView, item, logicalOutput, backendOutput, layer);
             }
+            view->addDeviceRepaint(view->deviceRect());
         }
         layers.push_back(LayerData{
             .view = view.get(),

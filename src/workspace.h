@@ -554,6 +554,7 @@ Q_SIGNALS:
      */
     void workspaceInitialized();
     void geometryChanged();
+    void clientAreaChanged();
 
     // Signals required for the scripting interface
     void currentActivityChanged();

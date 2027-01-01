@@ -151,6 +151,9 @@ public:
     BorderRadius borderRadius() const;
     void setBorderRadius(const BorderRadius &radius);
 
+    std::optional<RectF> clipRect() const;
+    void setClipRect(const std::optional<RectF> &sceneRect);
+
     Rect paintedDeviceArea(RenderView *delegate, const RectF &logicalRect) const;
     Region paintedDeviceArea(RenderView *delegate, const RegionF &logicalRegion) const;
 
@@ -238,6 +241,7 @@ private:
     QPointF m_position;
     QSizeF m_size = QSize(0, 0);
     BorderRadius m_borderRadius;
+    std::optional<RectF> m_clipRect;
     qreal m_opacity = 1;
     int m_z = 0;
     bool m_explicitVisible = true;
