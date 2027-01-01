@@ -60,6 +60,10 @@ public:
 
   bool initialize() override;
   bool initialize(wl_output* output);
+  // Re-maps a layer surface hidden by unmap(). Unmapping returns the role to the
+  // state right after get_layer_surface, so this restores the cached layer state,
+  // commits without a buffer, and holds rendering until the next configure.
+  bool remap() override;
   zwlr_layer_surface_v1* layerSurface() const noexcept { return m_layerSurface; }
 
   // Requests a new surface size from the compositor. The compositor will

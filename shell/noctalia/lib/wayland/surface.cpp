@@ -1253,6 +1253,7 @@ void Surface::unmap() {
   m_bufferAttached = false;
 
   setRunning(false);
+  setConfigured(false);
   wl_surface_attach(m_surface, nullptr, 0, 0);
   wl_surface_commit(m_surface);
 }

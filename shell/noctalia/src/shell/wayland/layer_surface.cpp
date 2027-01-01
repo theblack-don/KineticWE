@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <utility>
 #include <wayland-client-protocol.h>
+#include <wayland-client.h>
 
 namespace {
 
@@ -133,6 +134,50 @@ bool LayerSurface::initialize(wl_output* output) {
   wl_surface_commit(m_surface);
 
   setRunning(true);
+  return true;
+}
+
+bool LayerSurface::remap() {
+  if (m_surface == nullptr || m_layerSurface == nullptr) {
+    return false;
+  }
+  if (isRunning()) {
+    return true;
+  }
+
+  if (needsConfigureOnRemap()) {
+    // Drain configures sent before the unmap so they cannot be mistaken for the
+    // configure that follows the remap commit.
+    const int drained = wl_display_roundtrip(m_connection.display());
+    if (m_surface == nullptr || m_layerSurface == nullptr) {
+      return false;
+    }
+    if (drained < 0) {
+      kLog.warn("layer surface: remap drain failed");
+      return false;
+    }
+  }
+  setConfigured(false);
+  clearNeedsConfigureOnRemap();
+
+  // wlr-layer-shell: unmap returns the layer surface to the state it had right
+  // after get_layer_surface. Re-send the cached role state, then commit with no
+  // buffer so the compositor can configure the surface again.
+  zwlr_layer_surface_v1_set_layer(m_layerSurface, static_cast<std::uint32_t>(m_config.layer));
+  zwlr_layer_surface_v1_set_anchor(m_layerSurface, m_config.anchor);
+  zwlr_layer_surface_v1_set_size(m_layerSurface, m_config.width, m_config.height);
+  zwlr_layer_surface_v1_set_exclusive_zone(m_layerSurface, m_config.exclusiveZone);
+  zwlr_layer_surface_v1_set_margin(
+      m_layerSurface, m_config.marginTop, m_config.marginRight, m_config.marginBottom, m_config.marginLeft
+  );
+  zwlr_layer_surface_v1_set_keyboard_interactivity(m_layerSurface, static_cast<std::uint32_t>(m_config.keyboard));
+  applyInputRegion();
+
+  setRunning(true);
+  traceLayerCommit(*this, m_config, "remap");
+  wl_surface_commit(m_surface);
+  wl_display_flush(m_connection.display());
+  requestLayout();
   return true;
 }
 
