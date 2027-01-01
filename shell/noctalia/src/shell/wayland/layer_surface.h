@@ -11,6 +11,7 @@
 class BackgroundEffectGlobals;
 class LayerShell;
 struct ext_background_effect_surface_v1;
+struct wl_callback;
 struct wl_output;
 struct zwlr_layer_surface_v1;
 
@@ -60,6 +61,13 @@ public:
 
   bool initialize() override;
   bool initialize(wl_output* output);
+  // Cancels an in-flight remap drain, then hides the surface.
+  void unmap() override;
+  // Re-maps a layer surface hidden by unmap(). Unmapping returns the role to the
+  // state right after get_layer_surface, so this restores the cached layer state,
+  // commits without a buffer, and holds rendering until the next configure.
+  // Stale configures are drained with an async wl_display_sync, not a blocking roundtrip.
+  bool remap() override;
   zwlr_layer_surface_v1* layerSurface() const noexcept { return m_layerSurface; }
 
   // Requests a new surface size from the compositor. The compositor will
@@ -93,10 +101,13 @@ public:
       void* data, zwlr_layer_surface_v1* layerSurface, std::uint32_t serial, std::uint32_t width, std::uint32_t height
   );
   static void handleClosed(void* data, zwlr_layer_surface_v1* layerSurface);
+  static void handleRemapDrain(void* data, wl_callback* callback, std::uint32_t callbackData);
 
 private:
   void applyInputRegion();
   bool prepareBlurEffect();
+  void cancelRemapDrain();
+  bool finishRemap();
 
   LayerShell& m_layerShell;
   BackgroundEffectGlobals& m_backgroundEffects;
@@ -104,5 +115,6 @@ private:
   zwlr_layer_surface_v1* m_layerSurface = nullptr;
   ext_background_effect_surface_v1* m_backgroundEffect = nullptr;
   std::function<void()> m_closedCallback;
+  wl_callback* m_remapDrain = nullptr;
   bool m_clickThrough = false;
 };

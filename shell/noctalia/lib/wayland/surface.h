@@ -127,9 +127,9 @@ public:
   void renderNow();
   // Detaches the buffer and stops the frame loop while keeping the wl_surface (and its
   // role) alive, so the next remap reuses the same address instead of creating a new one.
-  void unmap();
-  // Re-arms a surface hidden by unmap(). Roles with a remap handshake (xdg-toplevel)
-  // override this; the base implementation is enough for layer surfaces.
+  virtual void unmap();
+  // Re-arms a surface hidden by unmap(). Roles with a remap handshake (xdg-toplevel
+  // and layer surfaces) override this.
   virtual bool remap();
   /// Discards an in-flight Wayland frame callback without losing queued work
   /// or the tick intent attached to that callback.
